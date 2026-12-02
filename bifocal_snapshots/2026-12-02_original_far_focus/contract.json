@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-02",
+  "native_source": "DOPS/src/scheduler/scheduler_bifocal.py",
+  "native_commit": "efe6be2b6b3d668a2c95b3d7457635172a553764",
+  "params_by_model": {
+    "1.8b": {
+      "h": 2,
+      "gamma": 0.5,
+      "lambda": 0.25,
+      "plan_hint_max": 3,
+      "eta": 0.1,
+      "amort_alpha": 1
+    },
+    "7b": {
+      "h": 2,
+      "gamma": 0.5,
+      "lambda": 0.25,
+      "plan_hint_max": 3,
+      "eta": 0.1,
+      "amort_alpha": 1
+    },
+    "14b": {
+      "h": 2,
+      "gamma": 0.5,
+      "lambda": 0.25,
+      "plan_hint_max": 3,
+      "eta": 0.1,
+      "amort_alpha": 1
+    }
+  },
+  "seed": 0,
+  "grid_cases": 432,
+  "arrival_cases": 174,
+  "arrival_shapes": 10605,
+  "source_snapshot": "/ceph/home/bonan01/workspace/DOPSRT_SB3_PPO_MultiModel/evaluation_sources/qwen_three_models_20261123_20261202",
+  "reference_arrival": "/ceph/home/bonan01/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu_arrival_generalization",
+  "grid_score_budget": "declared fixed decode length",
+  "arrival_score_budget": 4096,
+  "kv_reservation": "legacy actual batch maximum decode length for both grid and arrival",
+  "refresh_interval": "min(256,ceil(actual batch maximum decode length/16)), matching frozen PPO evaluation",
+  "max_refresh_interval": 256,
+  "selected_ppo": {
+    "A": 2,
+    "B": 1,
+    "C": 1,
+    "D": 1
+  },
+  "reuse_ppo_metrics": true,
+  "retrain_ppo": false,
+  "reuse_pd_profiles": true,
+  "no_whole_pipeline_claim_of_unknown_eos": true,
+  "shards": 7,
+  "workers_per_shard": 32,
+  "smoke_grid": {
+    "model_variant": "1.8b",
+    "prefill_len": 64,
+    "batch": 1,
+    "decode_len": 64,
+    "expected_total_ms": 93.76161243417
+  },
+  "smoke_arrival": {
+    "key": "qwen_1.8b_p19_b1_d1",
+    "workload": {
+      "model_variant": "1.8b",
+      "batch": 1,
+      "prefill_len": 19,
+      "decode_len": 1
+    },
+    "prefixes": [
+      0,
+      1
+    ]
+  }
+}

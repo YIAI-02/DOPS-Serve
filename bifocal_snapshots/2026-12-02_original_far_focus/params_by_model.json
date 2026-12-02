@@ -1,0 +1,26 @@
+{
+  "1.8b": {
+    "h": 2,
+    "gamma": 0.5,
+    "lambda": 0.25,
+    "plan_hint_max": 3,
+    "eta": 0.1,
+    "amort_alpha": 1
+  },
+  "7b": {
+    "h": 2,
+    "gamma": 0.5,
+    "lambda": 0.25,
+    "plan_hint_max": 3,
+    "eta": 0.1,
+    "amort_alpha": 1
+  },
+  "14b": {
+    "h": 2,
+    "gamma": 0.5,
+    "lambda": 0.25,
+    "plan_hint_max": 3,
+    "eta": 0.1,
+    "amort_alpha": 1
+  }
+}

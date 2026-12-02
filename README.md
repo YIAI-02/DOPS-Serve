@@ -1,3 +1,5 @@
+> **Bifocal far-focus 备份（2026-12-03）**：本分支保存了 2026-12-02 三模型 432 工况＋174 场景验证使用的完整算法快照。源码入口、固定参数和恢复方法见 [Bifocal 备份说明](bifocal_snapshots/2026-12-02_original_far_focus/README.md)。
+
 # DOPS-Serve：196 工况 PPO 训练与 BurstGPT 泛化
 
 本页展示 A/B/C/D 四组方案的最终训练结果与 BurstGPT 泛化结果（2026-11-23）。每组独立训练 seed 0、1、2，共 12 个模型，均已完成训练及重载验收。全部结果来自解析模拟，并非 NPU/PIM 真机测量。

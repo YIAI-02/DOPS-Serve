@@ -1,0 +1,9 @@
+{
+  "native_grid_matches_previous_ms": 93.76161243417,
+  "native_grid_verified": true,
+  "native_arrival_verified": true,
+  "arrival_score_budget": 4096,
+  "arrival_kv_reservation": 1,
+  "pd_profile_max_error_s": 0.0,
+  "complete": true
+}

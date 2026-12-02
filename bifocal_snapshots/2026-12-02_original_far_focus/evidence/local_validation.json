@@ -1,0 +1,51 @@
+{
+  "complete": true,
+  "params_by_model": {
+    "1.8b": {
+      "h": 2,
+      "gamma": 0.5,
+      "lambda": 0.25,
+      "plan_hint_max": 3,
+      "eta": 0.1,
+      "amort_alpha": 1
+    },
+    "7b": {
+      "h": 2,
+      "gamma": 0.5,
+      "lambda": 0.25,
+      "plan_hint_max": 3,
+      "eta": 0.1,
+      "amort_alpha": 1
+    },
+    "14b": {
+      "h": 2,
+      "gamma": 0.5,
+      "lambda": 0.25,
+      "plan_hint_max": 3,
+      "eta": 0.1,
+      "amort_alpha": 1
+    }
+  },
+  "grid": {
+    "results": 432,
+    "saved_plans": 432,
+    "max_replay_error_ms": 0.0
+  },
+  "arrival": {
+    "results": 10605,
+    "saved_plans": 10605,
+    "max_replay_error_ms": 0.0
+  },
+  "training_rows": 2592,
+  "arrival_rows": 1044,
+  "window_rows": 8352,
+  "original_ppo_and_pd_values_identical": true,
+  "selected_ppo": {
+    "A": 2,
+    "B": 1,
+    "C": 1,
+    "D": 1
+  },
+  "sum_generation_process_wall_s": 611086.1362345298,
+  "sum_replay_process_wall_s": 206096.9229524932
+}

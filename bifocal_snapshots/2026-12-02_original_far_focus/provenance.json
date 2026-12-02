@@ -1,0 +1,21 @@
+{
+  "snapshot_date": "2026-12-03",
+  "experiment_date": "2026-12-02",
+  "native_repository": "YIAI-02/DOPS",
+  "native_commit": "efe6be2b6b3d668a2c95b3d7457635172a553764",
+  "native_source": "src/scheduler/scheduler_bifocal.py",
+  "native_bytes": 46314,
+  "native_copy_identical_to_github_commit": true,
+  "frozen_evaluator_files": 107,
+  "frozen_evaluator_source": "SB3_PPO_MultiModel/reports/2026-12-02_全量泛化启动/source",
+  "reference_script_recovered_from_execution_record": true,
+  "reference_script_bytes": 14125,
+  "python_source_files_parsed": 71,
+  "score_policy": "native Bifocal amortization, not FarFocusBifocal override",
+  "grid_score_budget": "declared decode length",
+  "arrival_score_budget": 4096,
+  "kv_reservation": "legacy actual batch maximum decode length",
+  "refresh_interval": "min(256,ceil(actual batch maximum decode length/16))",
+  "frozen_evaluator_files_byte_identical_to_hpc": 107,
+  "reference_script_size_matches_original_upload": true
+}
