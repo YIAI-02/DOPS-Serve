@@ -1,0 +1,31 @@
+{
+  "train": [
+    {
+      "model_variant": "1.8b",
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 4
+    },
+    {
+      "model_variant": "7b",
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 4
+    },
+    {
+      "model_variant": "14b",
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 4
+    }
+  ],
+  "heldout": [],
+  "max_refresh_interval": 256,
+  "training_timesteps": {
+    "A": 72,
+    "B": 72,
+    "C": 72,
+    "D": 72
+  },
+  "periodic_evaluations": 2
+}

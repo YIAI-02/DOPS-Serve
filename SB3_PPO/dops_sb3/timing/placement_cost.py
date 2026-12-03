@@ -83,6 +83,8 @@ class RaggedCostModel(CostModel):
 class ContinuousScheduler(NaiveTopoScheduler):
     """Retain DOPS scheduling semantics while reserving FC collective links."""
 
+    operator_timing = None
+
     def _earliest_finish_allreduce(self, g, nid, label, phase, commit):
         if self.cluster.topology != "fc":
             raise ValueError("placement v1 requires the specified FC interconnect")
@@ -125,3 +127,5 @@ class ContinuousScheduler(NaiveTopoScheduler):
             if used > state.limit_bytes:
                 raise ValueError(f"{nid}: {device} runtime capacity exceeded")
         super()._after_commit_consume_predecessors(g, nid)
+        if self.operator_timing is not None:
+            self.operator_timing.record(nid, self)

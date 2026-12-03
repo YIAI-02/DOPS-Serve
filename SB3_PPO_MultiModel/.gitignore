@@ -1,0 +1,7 @@
+.venv/
+.boya-venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mpl-cache/
+runs/

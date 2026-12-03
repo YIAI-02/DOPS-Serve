@@ -1,4 +1,12 @@
-# DOPS-Serve：196 工况 PPO 训练与 BurstGPT 泛化
+# DOPS-Serve：PPO 训练与泛化评估
+
+当前训练代码（2026-12-03）：
+
+- [三模型共享 PPO](SB3_PPO_MultiModel/README.md)：Qwen 1.8B / 7B / 14B，144 × 3 = 432 工况，包含训练、断点恢复、参考回放和到达场景评估。
+- [单模型 PPO](SB3_PPO/README.md)：保留原单模型训练与 196 工况实验入口。
+- [Bifocal far-focus 固定备份](https://github.com/YIAI-02/DOPS-Serve/blob/ef272147cdb54aa19113b05a4a6932a13ea5c44a/bifocal_snapshots/2026-12-02_original_far_focus/README.md)：原版 DOPS 调度器、冻结评估源码、参数与实验口径。备份分支为 `backup/bifocal-far-focus-2026-12-03`；当前开发代码见上述训练目录。
+
+以下为 2026-11-23 的 196 工况历史实验结果。
 
 本页展示 A/B/C/D 四组方案的最终训练结果与 BurstGPT 泛化结果（2026-11-23）。每组独立训练 seed 0、1、2，共 12 个模型，均已完成训练及重载验收。全部结果来自解析模拟，并非 NPU/PIM 真机测量。
 

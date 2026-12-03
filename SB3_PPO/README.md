@@ -1,25 +1,115 @@
 # SB3 PPO：固定与混合工况实验
 
-只训练算子放置策略，使用原生 `stable_baselines3.PPO`。从头训练不加载其他实验的策略或 Critic；追加训练保留自身 Final 权重和优化器状态。
+只训练算子放置策略，使用原生 `stable_baselines3.PPO`。从头训练不加载其他实验的策略或 Critic；本轮追加训练保留自身 Final 权重和优化器状态。
 这是 DOPS fast/fast 解析模拟环境，不是 NPU/PIM 真机测量，也不执行真实模型生成。
 
 当前支持下述 A/B/C/D 观测与决策粒度对照。原始实验合同描述 A 组；历史 `runs/ppo_seed0` 保留不覆盖。
 
 四组训练方案、实际预算、结果与曲线见[仓库首页](../README.md)。
 
-## 最新结果（2026-11-23）
+## 196 工况训练与逐算子奖励（2026-11-16）
 
-A/B 各 seed 已完成 1,244,160 环境步、540 轮；C/D 各 seed 已完成 1,002,240 环境步、435 轮，12 个模型均通过原生重载验收。196 工况 Final 三 seed 均值 ± 样本标准差依次为 A 0.2539 ± 0.0041、B 0.2846 ± 0.0120、C 0.2481 ± 0.0006、D 0.2672 ± 0.0040；C/D 的 180→435 轮比较、完整曲线与 Loss 见[最新训练报告](reports/2026-11-23_四组PPO训练结果/README.md)。
+### 每个 seed 至少 100 万步续训（2026-11-19）
 
-新版 BurstGPT 固定 1 秒窗泛化已于 2026-11-23 12:16:05（北京时间）完成：16×512 条新请求，batch 上限 16，原速/10×/20×/50×。测试前按 196 工况 Final 分别选定 A1、B1、C0、D0，固定 Bifocal 参数；这些是单 seed 泛化结果。主指标为相对 PD 的总模拟服务耗时降幅，原速 C0 最好（12.95%），其余三档 A1 最好（13.06%/16.40%/17.21%）。B1 原速比 PD 慢 5.41%。[完整泛化结果、CSV 与验收](reports/2026-11-20_BurstGPT固定时间窗泛化/README.md)。
+seed 0、1、2 是分别训练、分别保存的三个模型。用户要求每个模型累计至少 1,000,000 环境步；64 路环境的样本已计入该累计数。A/B 各 seed 已完成 1,244,160 步。C/D 各 seed 从自身 414,720 步 Final 与 Adam 状态续训到 1,002,240 步，即完整 435 个 rollout，每模型新增 587,520 步、255 轮。PPO 参数、工况和每 82,944 步评估的频率均不变，累计 12 次周期评估，Final 单独评估和重载。
 
-以下保留原有实验说明与历史配置；最新训练预算及泛化合同以上述报告为准。
+入口：`bash slurm/submit_grid196_hpc.sh runs/grid196_burstgpt_20261116 extend100w`。六个 C/D 任务各占一个 64 CPU 节点；旧 C/D 完整工件保存在 `retired/cd_414720/{C,D}/seed{0,1,2}`，原日志、Initial、Best 和历史评估继承到当前目录。未完成批次重启，阶段采样种子为 `414720 + seed`，动作随机数按原生 `PPO.load` 初始化。本次目标由 `--total-timesteps 1002240` 覆盖原始工况配置中的首轮预算。
 
-固定 decode=64 的混合实验用 9 种 prefill 和 batch 组合训练，另用 4 种组合测泛化。B / seed 2 的 Final 归一化耗时分别为 0.4988 和 0.5682。[实验配置](configs/mixed_workloads.json) · [各组结果](runs/mixed_workload_20261113/report.md)
+新增六模型预算 3,525,120 步，当前 12 个有效模型的实际合计为 13,478,400 步；含退役旧博雅 A 的历史正式计划为 14,722,560 步。采用本次用户明确的单模型预算，取代此前整轮总上限。C/D 已全部完成续训和原生重载验收；180 轮历史结果继续保留。旧 BurstGPT 实验的代码、样本、结果与结论已撤下。
 
-可变 decode 实验在原 9 组上加入长度 64、128、512、1024，泛化长度为 256、796。A/B/C/D 各训练 3 个 seed，每消耗 20% 环境步预算评估一次。训练入口接受 `--workloads configs/mixed_decode_workloads.json`。[实验配置](configs/mixed_decode_workloads.json) · [逐工况初始评估](runs/mixed_decode_20261115/initial.csv)
+C 数组 `17406115`、D 数组 `17406116` 的六个 seed 已于 2026-11-23 10:04:45（北京时间）全部完成。C/D 的 Final 三 seed 均值 ± 样本标准差分别为 0.2481 ± 0.0006、0.2672 ± 0.0040；[最新四组结果与曲线](reports/2026-11-23_四组PPO训练结果/README.md)。
 
-下文记录固定 prefill=64、batch=1、decode=64 的实验。
+### 上一阶段 A/B 540 轮、C/D 180 轮结果
+
+用户确认继续给 A/B 每模型追加 180 轮，目标累计 540 轮、1,244,160 步；C/D 仍为 180 轮、414,720 步。使用 `configs/grid196_ab_540.json`，采样与优化参数不变，每 82,944 步评估一次，共 15 次。HPC 入口为 `bash slurm/submit_grid196_hpc.sh runs/grid196_burstgpt_20261116 extend540`。
+
+本次从累计 360 轮的 Final 及 Adam 状态继续，原工件归档至 `retired/ab_829440/`。当前 12 个有效模型计划累计 9,953,280 步，含旧博雅 A 的历史正式计划累计 11,197,440 步；用户已明确确认提高此前的 1,000 万步预算，早先中止部分和短测仍单列。上一阶段 12 个 Final 均已验收。
+
+A/B/C/D 共 12 个模型已于 2026-11-19 12:04:57 全部完成训练及重载验收。
+
+| 方案 | 实际 rollouts / 每 seed 环境步 | Final 等权归一化耗时，三 seed 均值 ± 样本标准差 |
+| --- | ---: | ---: |
+| A | 540 / 1,244,160 | 0.2539 ± 0.0041 |
+| B | 540 / 1,244,160 | 0.2846 ± 0.0120 |
+| C | 180 / 414,720 | 0.2583 ± 0.0055 |
+| D | 180 / 414,720 | 0.2657 ± 0.0014 |
+
+该训练阶段按 196 合成工况的 Final 指标选出的候选为 A / seed 1（0.250921）。[完整四组结果与曲线](reports/2026-11-19_四组PPO训练结果/README.md)；[A/B 540 轮与历史轮次比较](reports/2026-11-19_AB540轮模型结果/README.md)。
+
+Bifocal 的 16 组候选已完成 196 工况搜索及独立回放：最好共用参数归一化耗时 0.270870，逐工况候选最低值 0.239084。[结果、参数与完整计划](runs/bifocal_grid196_20261119/README.md)。
+
+本轮使用 `configs/grid196.json`。每个新批次等概率抽取一项工况，prefill 和 decode 各取 64、256、512、1024、2048、4096、8192，推理 batch 取 1、4、8、16。每段最多执行 `min(256, ceil(decode_len/16))` 个 decode token，按实际余数结束末段。
+
+A/B 的九个算子获得各自跨 28 层、两个分片和同段所有 token 的奖励。模拟器在真实节点提交后记录全局完成时间上界的增量，按主算子归类，以同工况冷缓存全 NPU 耗时归一化。每段最后一步的 `info["operator_rewards"]` 给出按 `OPERATORS` 排列的九项结果。PPO 把这些值填入同环境的九条 transition 后计算 GAE。Gym 返回的在线标量供 Monitor 累计整批耗时。C/D 每步采用整段实际耗时。
+
+本轮采样为 64 环境 × 36 步，每轮 2,304 个样本。A/B/C/D 各取 seed 0、1、2，首轮每模型 414,720 步，12 个模型预算合计 4,976,640 步。全部模型和后续评估均在北大 HPC。博雅入口故障后，按用户授权将 A 的三个 seed 在 HPC 从头重训，额外 1,244,160 步，首轮累计计划 6,220,800 步。B/seed0 从原生 331,776 步检查点保存的权重和优化器续训，该存档位于第 144 轮更新前，对应已完成更新的 329,472 步；未完批次重新采样。
+
+2026-11-18，A/B 各追加 180 个 rollout，累计 360 轮、829,440 步；C/D 保持 180 轮、414,720 步。当前有效模型总预算为 7,464,960 步，计入博雅旧 A 的重训后，正式累计计划为 8,709,120 步。A/B 使用 `configs/grid196_ab_extended.json`，仍每 82,944 步评估一次，累计 10 次。六个模型均从首轮 Final 保留权重和 Adam 状态续训；首轮完整工件保存在 `retired/ab_414720/`，继续沿用原始 Initial、历史日志、周期评估和 Best。上一轮未保存结束时的采样器/RNG 末态，未完成批次重启，阶段采样种子为原 seed 加 414,720，动作随机数按原生 `PPO.load` 初始化。
+
+累计 360 轮的 A/B 续训已经完成。原启动入口为 HPC 工作目录中的 `bash slurm/submit_grid196_hpc.sh runs/grid196_burstgpt_20261116 extend`。`train.py --continue-from` 在新输出目录继承首轮历史，只增加累计训练预算；验收前不把旧 summary 当作新结果。HPC 入口为 `slurm/grid196_hpc.sh`；接近作业时限时仍在完整 PPO 更新后保存模型、优化器、随机状态、各环境未完成批次和监控计数，并重新排队续训。
+
+在 HPC 工作目录内，`bash slurm/submit_grid196_hpc.sh runs/grid196_burstgpt_20261116` 仅提交四组训练及重载验收，不自动提交泛化。`submission.csv` 保存当前作业号。博雅原工件和作业记录用于追溯。
+
+用户告知博雅于 2026-11-18 09:00 至 11-20 09:00 停电调整。11 月 17 日博雅 SSH 入口持续重置或超时，本机和 HPC data 两条路径均未能取得 A 工件。按用户授权在 HPC 重训 A；旧泛化的自动提交与 final 入口已删除。每 3 小时巡检复用 HPC 的已认证连接。
+
+
+### 新 BurstGPT 固定时间窗评估（2026-11-23 已完成）
+
+旧 `burstgpt_eval.py`、满批回放测试、旧 `final` 自动入口及 2,048 条样本的结果已经删除。原始完整 CSV、训练模型、196 工况结果与 Bifocal 搜索结果保留。
+
+新入口为 `dops_sb3.burstgpt_generalization`。正式抽取 16×512 条新请求，排除输入超过 8192 的记录和已用行号；按固定 1 秒窗、1×/10×/20×/50× 到达率形成 batch 1–16，超出 16 按到达顺序拆分。A/B/C/D 各按 196 工况 Final 成绩选择一个 seed；比较 PD、全 NPU、全 PIM 和固定参数 Bifocal。主指标为 `1 − 总服务耗时 / PD 总服务耗时`，组批、排队与响应指标另表报告，均不计算法 CPU 开销。
+
+C/D 六个 seed 均已完成 1,002,240 步及原生 Final/Best 重载验收，24 项真实模型边界验收通过后开始正式泛化。A1/B1/C0/D0 与固定 Bifocal 参数已在测试前冻结；八种方法的 4,641 个形状均完成，报告作业于 2026-11-23 12:16:05 正常退出。
+
+| 阶段 | 作用 | 前提 |
+| --- | --- | --- |
+| `prepare` | 检查全部十二个 Final 预算，冻结四个代表模型和 Bifocal 参数，固定请求及四档批次清单 | C/D 六个训练作业含重载验收均为 `COMPLETED` |
+| `profile all_npu` | 计算同形状全 NPU 服务曲线，用于 PPO 时间观测归一化 | `prepare` 成功 |
+| `profile <方法>` | 分别计算 `all_pim`、`pd`、`bifocal`、`A`、`B`、`C`、`D`，每个方法 64 CPU，可并行 | 全 NPU 曲线齐全 |
+| `report` | 从共享批次清单、服务曲线重算配对指标与在线回放，生成报告 | 八种方法全部完成 |
+
+HPC 提交格式：`sbatch slurm/burstgpt_generalization_hpc.sh <阶段> <训练目录> <新泛化目录> [方法或报告目录]`。只在前一阶段成功后提交下一阶段；脚本读取 `submission.csv` 中的 C/D 百万步作业并检查六个 seed 的状态，不会自动串接到训练提交入口。`prepare` 必须使用新目录；`profile` 可复用该目录中已完成的形状曲线，不重抽样或重选 seed。
+
+本轮训练目录为 `runs/grid196_burstgpt_20261116`；新泛化目录为 `runs/burstgpt_window1s_20261120`，报告目录为 `reports/2026-11-20_BurstGPT固定时间窗泛化`。主指标最优为原速 C0（相对 PD 降低 12.95%），10×/20×/50× 为 A1（降低 13.06%/16.40%/17.21%）；B1 原速慢 5.41%。[完整泛化结果与验证](reports/2026-11-20_BurstGPT固定时间窗泛化/README.md)。
+
+## 已知 decode 长度的混合工况训练（2026-11-15）
+
+每个模型在同一批请求的 prefill 开始前获得目标 decode 长度。以原 9 种输入长度和推理 batch 组合为基础，训练长度为 64、128、512、1024，每批从 36 个三元组中等概率抽取一个。最终泛化评估使用同一组输入和 batch，decode 长度为 256、796，共 18 种工况。
+
+- 观测在原混合工况输入后追加 `log1p(decode_len)`，A/B/C/D 分别为 18/26/9/18 维。每 4 个 decode token 刷新放置，尾段按实际 token 数执行。各请求独立预留并更新 KV。
+- 每批奖励按该三元组的冷启动全 NPU 批次耗时归一化。A/B 每个 seed 的目标为 1,530,000 个环境步，C/D 为 170,000 步。SB3 完成最后一个 2,048 步 rollout，按 Monitor 实际记录统计完整批次、请求数和尾部步数。
+- 各方案从头训练 seed 0、1、2。每消耗 20% 目标步数评估全部训练工况并保存检查点。交付模型按最终模型在 36 种训练工况上的等权归一化耗时选取，18 种泛化结果单列。
+
+在博雅 headnode01 的 SB3_PPO 工作目录提交到计算节点，使用新的输出目录。
+
+```bash
+module load slurm
+bash slurm/submit_mixed_boya.sh runs/mixed_decode_20261115 configs/mixed_decode_workloads.json
+```
+
+## 混合工况训练（2026-11-13）
+
+使用 `--workloads configs/mixed_workloads.json` 开启本轮实验；省略该参数仍运行下文的原固定 64+64 实验。每组、每个 seed 训练一套覆盖全部工况的策略，不为每种工况单独训练模型。
+
+- 训练集合：输入长度 `{64,256,1024}` × 推理 batch `{1,4,16}`，共 9 种。每次 reset 等概率采样一种，batch 内请求同步、同长，共享算子放置，实际执行 64 次 decode；每个 episode 从冷缓存开始。
+- 泛化集合：输入长度 `{128,512}` × batch `{2,8}`，共 4 种，仅评估最终模型，不参与训练、best checkpoint 或交付模型选择。
+- ABCD 共同追加 `log1p(输入长度)`、`log1p(推理 batch)`，维度为 17/25/8/17；原有观测和动作差异保留。PPO 参数仍由 `configs/ppo.json` 给出。
+- 奖励仍为负时间增量除以全 NPU 基线，分母使用当前工况的完整批次耗时。综合指标为 9 种工况的 `T / T_all_npu` 等权均值，越低越好；逐工况实际耗时另外保存。
+- ABCD × seed 0/1/2，各 10,000 个批次 episode，每 500 个 episode 明确遍历全部 9 种工况。A/B 每批 153 steps，C/D 每批 17 steps；同 seed 的工况采样序列前缀一致，评估不消耗训练采样随机数。原生 PPO 完成尾部 rollout 后结束，实际步数及优化次数另行记录。
+- 一个 episode 是一个 batch；`complete_episodes` 为完整批次数，`complete_requests` 为这些批次包含的实际请求数，`workload_counts` 保存逐工况抽样次数。
+- 本轮不设性能通过阈值，不据中途性能早停。完整保存 Initial/Best/Budget/Final、逐工况曲线、三 seed 均值与样本标准差及未见工况结果；loss 作为诊断，不等于调度效果。
+- `slurm/submit_mixed_boya.sh` 将本轮作业固定到已验收的 node001，每次 2 CPU、2 GB、0 GPU，训练时限 48 小时。2 GB 内存申请依据综合验收作业约 333 MiB 的实测峰值，原通用提交入口的默认资源保留。
+
+```bash
+.venv/bin/python -m dops_sb3.train --workloads configs/mixed_workloads.json --variant D --seed 0 --out runs/new_mixed_d0
+# 在博雅 headnode01 加载 Slurm 后提交；所有测试和训练在计算节点执行。
+sbatch slurm/run_boya.sh train runs/new_mixed_d0 --workloads configs/mixed_workloads.json --variant D --seed 0
+.venv/bin/python -m dops_sb3.plot --compare runs/new_mixed
+```
+
+运行目录新增 `workloads.json`、逐工况 `normalization.json`、`eval/workloads.json` 与 `figures/workload_latency.png`。`verify_run` 逐工况重载检查；汇总同时输出 `aggregate.csv`、逐工况结果、曲线和 `report.md`。12 次正式训练全部完成后，汇总按 9 种已见工况的 Final 综合指标选择一个候选，复制至 `selected_model/model.zip` 并附配置和选择依据；泛化结果不参与选择。历史 `runs/` 保留，不覆盖。
+
+以下章节记录原固定工况实验及其历史结果；其中原观测维度和单请求预算不代表混合模式。
 
 ## 四组观测与决策粒度实验
 
@@ -52,9 +142,9 @@ B 再附加 Q、K、V、QK、SV、O、FFN_W1、FFN_W3 的三值前缀（8）：�
 .venv/bin/python -m dops_sb3.plot --compare runs/obs_action_ablation
 ```
 
-HPC 复用 `slurm/run.sh`，例如 `slurm/run.sh train runs/obs_action_ablation/D/seed2 --variant D --seed 2`。训练后自动执行结果核对。先本地修改和验证，再通过 data 节点上传并逐文件比较；只能在计算节点运行测试和训练。
+博雅一号的提交入口为 `slurm/run_boya.sh`，例如 `sbatch slurm/run_boya.sh train runs/new_d_seed2 --variant D --seed 2`，训练后自动执行结果核对。
 
-12 次训练全部成功后，可通过依赖它们的 Slurm 汇总作业执行 `slurm/run.sh compare runs/obs_action_ablation`，自动生成四组 CSV 和图表。
+12 次训练全部成功后，可通过依赖它们的 Slurm 汇总作业执行 `slurm/run_boya.sh compare runs/new_ablation`，自动生成四组 CSV 和图表。
 
 每次运行新增 `experiment.json` 记录组别、seed、episode 长度及请求预算；其余沿用现有配置、Monitor/progress、TensorBoard、模型和图表工件。`summary.json` 记录实际完整请求/尾部、rollout、训练 epoch、优化次数、参数量及 initial/budget/best/final。四种策略结果的 actions 均为按段展开的153位，重排为17×9即可比较。
 
@@ -120,7 +210,35 @@ Actor/Critic 各 2×64，CPU 单环境、seed=0；lr=3e-4、gamma=1、GAE λ=0.9
 历史 seed0 运行每 20,480 steps 原生确定性评估一次；当前入口按每 100 个请求评估并保存 checkpoint。固定初始条件下每次评估 1 episode。
 历史运行覆盖 seed0；当前四组实验各运行 seed 0、1、2，工作负载仍固定。
 
-## HPC
+## HPC：博雅一号
+
+```bash
+ssh -p 19922 -i ~/.ssh/id_ed25519_boya -o IdentitiesOnly=yes bonan01@117.139.124.77
+cd /ceph/home/bonan01/workspace/DOPSRT_SB3_PPO
+```
+
+独立环境为 `.boya-venv`，Python 3.12、CPU PyTorch，其余依赖沿用 `requirements.txt`。首次配置在头节点执行：
+
+```bash
+~/software/miniconda3/bin/python -m venv .boya-venv
+env PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL= .boya-venv/bin/python -m pip install \
+  --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu torch==2.14.1
+env PIP_CONFIG_FILE=/dev/null PIP_EXTRA_INDEX_URL= .boya-venv/bin/python -m pip install \
+  --only-binary=:all: --index-url https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt
+```
+
+```bash
+module load slurm
+mkdir -p runs
+sbatch --qos=debug --time=00:30:00 --job-name=sb3-boya-check \
+  slurm/run_boya.sh check runs/new_boya_smoke --variant D --seed 0
+# 验收完成后，使用新的输出目录提交后续训练。
+sbatch --job-name=sb3-D-s0 slurm/run_boya.sh train runs/new_d_seed0 --variant D --seed 0
+```
+
+2026-11-13，验收作业 `177217` 已在 `node001` 通过 26 项测试、512-step 短训练、模型重载和工件核对，状态为 `COMPLETED / 0:0`。短测不代表正式训练收敛。[验收工件](runs/boya_migration_20261113_retry1)与[博雅迁移记录](reports/2026-11-13_博雅一号迁移状态.json)已保留。
+
+### 原 wm2 集群（历史配置）
 
 独立目录：`/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO`。
 本地先完成修改；经 data 节点上传并逐文件回读比较内容后，才提交作业。
@@ -209,4 +327,3 @@ PYTHONHASHSEED=0 .venv/bin/python -m dops_sb3.bifocal_search --params configs/bi
 ```
 
 输出包含候选、逐次结果、多 seed 汇总和节点计划；单次复现与最佳计划都会独立回放核对。`far_mode` 支持 `legacy`、`prefill`、`both`。指定候选集可使用 `--candidates path/to/candidates.json --refine 0`。输出目录必须不存在；原生 DOPS CLI 不会自动加载本入口的配置。结果仅代表当前 workload 下已搜索集合中的最优值。
-

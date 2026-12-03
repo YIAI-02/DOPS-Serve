@@ -104,7 +104,7 @@ def compare_mixed_runs(root, runs):
     loss_fig, loss_axes = plt.subplots(4, 3, figsize=(14, 12))
     keys = list(runs[0][1]["final"]["workloads"])
     workload_fig, workload_axes = workload_panels(len(keys))
-    heldout_count = len(runs[0][1]["generalization"]["workloads"])
+    heldout_count = len(runs[0][1].get("generalization", {}).get("workloads", {}))
     _, xlabel = training_axis(runs[0][1])
     for group_index, (variant, color) in enumerate(zip("ABCD", ("#4477AA", "#EE6677", "#228833", "#AA3377"))):
         group = [(out, s) for out, s in runs if s["variant"] == variant]

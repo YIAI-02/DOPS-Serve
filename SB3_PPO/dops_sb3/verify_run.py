@@ -14,7 +14,7 @@ from .env import PlacementEnv
 from .train import evaluate_policy, evaluate_workloads
 
 
-def verify_run(out):
+def verify_run(out, workers=1):
     summary = json.loads((out / "summary.json").read_text())
     with (out / "progress.csv").open() as f:
         rows = list(csv.DictReader(f))
@@ -32,12 +32,13 @@ def verify_run(out):
     workloads = json.loads(workload_path.read_text()) if workload_path.exists() else None
     if workloads:
         env = PlacementEnv(variant=summary["variant"], workloads=workloads["train"] + workloads["heldout"],
-                           normalizations=summary["normalization_by_workload_s"])
+                           normalizations=summary["normalization_by_workload_s"],
+                           max_refresh_interval=workloads.get("max_refresh_interval"))
     else:
         env = PlacementEnv(normalization_s=summary["normalization_s"], variant=summary.get("variant", "A"))
 
     def assess(model):
-        return (evaluate_workloads(model, env, workloads["train"]) if workloads else
+        return (evaluate_workloads(model, env, workloads["train"], workers) if workloads else
                 evaluate_policy(model, env))
 
     restored = assess(final)
@@ -46,12 +47,14 @@ def verify_run(out):
     assert (out / "figures/loss.png").stat().st_size > 0
     assert (out / "best/best_model.zip").is_file()
     assert list((out / "checkpoints").glob("*.zip"))
+    budget_step = summary.get("budget_checkpoint_step", summary["requested_timesteps"])
     for name, path in (("best", out / "best/best_model.zip"),
-                       ("budget", out / "checkpoints" / f"ppo_{summary['requested_timesteps']}_steps.zip")):
+                       ("budget", out / "checkpoints" / f"ppo_{budget_step}_steps.zip")):
         if summary.get(name) is not None:
             assert assess(PPO.load(path, device="cpu")) == summary[name]
     if workloads:
-        assert evaluate_workloads(final, env, workloads["heldout"]) == summary["generalization"]
+        if workloads["heldout"]:
+            assert evaluate_workloads(final, env, workloads["heldout"]) == summary["generalization"]
         assert sum(summary["workload_counts"].values()) == summary["complete_episodes"]
         if "decode_len" in workloads["train"][0]:
             experiment = json.loads((out / "experiment.json").read_text())
@@ -64,7 +67,9 @@ def verify_run(out):
             assert sum(int(r["l"]) for r in monitor) + summary["unfinished_steps"] == final.num_timesteps
             history = json.loads((out / "eval/workloads.json").read_text())
             period = experiment["evaluation_interval_steps"]
-            assert [r["timesteps"] for r in history] == list(range(period, final.num_timesteps + 1, period))
+            n_envs = final.n_envs
+            expected = [((t + n_envs - 1) // n_envs) * n_envs for t in range(period, final.num_timesteps + 1, period)]
+            assert [r["timesteps"] for r in history] == expected
             assert all(r["workloads"].keys() == restored["workloads"].keys() for r in history)
     env.close()
     print(json.dumps({"verified": True, "actual_timesteps": final.num_timesteps,
@@ -76,4 +81,6 @@ def verify_run(out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("run", type=Path)
-    verify_run(parser.parse_args().run)
+    parser.add_argument("--workers", type=int, default=1)
+    args = parser.parse_args()
+    verify_run(args.run, args.workers)

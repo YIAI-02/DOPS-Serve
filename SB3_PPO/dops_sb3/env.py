@@ -5,7 +5,7 @@ from gymnasium import spaces
 
 from .execution import (
     DECODE_LENGTH, OPERATORS, PROMPT_LENGTH,
-    PrefixExecution, SharedPlacement, cold_snapshot, full_replay, make_evaluator, request_shape,
+    OperatorTiming, PrefixExecution, SharedPlacement, cold_snapshot, full_replay, make_evaluator, request_shape,
     segment_count, segment_tokens, workload_key,
 )
 
@@ -14,23 +14,29 @@ class PlacementEnv(gym.Env):
     metadata = {"render_modes": []}
 
     def __init__(self, evaluator=None, normalization_s=None, variant="A", *,
-                 workloads=None, normalizations=None):
+                 workloads=None, normalizations=None, max_refresh_interval=None, record_token_times=False,
+                 checkpoint_episodes=False, resume_episode=None):
         super().__init__()
         self.evaluator = evaluator if evaluator is not None else make_evaluator()
         self.placement = SharedPlacement(self.evaluator)
+        self.max_refresh_interval = max_refresh_interval
+        self.record_token_times = record_token_times
+        self.checkpoint_episodes = checkpoint_episodes
+        self.resume_episode = resume_episode
         self.workload_features = workloads is not None
         self.workloads = workloads if workloads is not None else [{"prefill_len": PROMPT_LENGTH, "batch": 1}]
         self.known_decode = "decode_len" in self.workloads[0]
         self.normalizations = normalizations if normalizations is not None else {
             workload_key(w): (float(normalization_s) if normalization_s is not None else
-                              full_replay(self.evaluator, [[0] * 9] * segment_count(w.get("decode_len", DECODE_LENGTH)),
-                                          w["prefill_len"], w["batch"], w.get("decode_len", DECODE_LENGTH)).now)
+                              full_replay(self.evaluator, [[0] * 9] * segment_count(w.get("decode_len", DECODE_LENGTH), max_refresh_interval),
+                                          w["prefill_len"], w["batch"], w.get("decode_len", DECODE_LENGTH), max_refresh_interval).now)
             for w in self.workloads
         }
         self.workload = self.workloads[0]
         self.normalization_s = self.normalizations[workload_key(self.workload)]
         self.variant = variant
         self.segment_actions = variant in ("C", "D")
+        self.reward_owners = None if self.segment_actions else self.placement.reward_owners()
         self.enhanced = variant in ("B", "D")
         self.action_space = spaces.MultiBinary(9) if self.segment_actions else spaces.Discrete(2)
         # 3 个设备绝对 timeline / C，2 维阶段 one-hot，decode 进度，9 维当前算子。
@@ -67,7 +73,7 @@ class PlacementEnv(gym.Env):
 
     @property
     def episode_steps(self):
-        return segment_count(self.decode_length) * (1 if self.segment_actions else len(OPERATORS))
+        return segment_count(self.decode_length, self.max_refresh_interval) * (1 if self.segment_actions else len(OPERATORS))
 
     def _observation(self):
         if self.enhanced:
@@ -91,24 +97,29 @@ class PlacementEnv(gym.Env):
     def _read_segment_cache(self):
         cache = self.snapshot.scheduler.buffer.device_cache
         flags = []
-        for op, groups in zip(self.weight_operators, self.weight_groups):
+        for groups in self.weight_groups:
             resident = []
             for device, ids in zip(self.evaluator.compiler.devices, groups):
-                present = [wid in cache[device].items for wid in ids]
-                if any(present) and not all(present):
-                    raise ValueError(f"Cannot encode partial segment cache: {op} on {device}")
-                resident.append(int(all(present)))
-            if resident[1] != resident[2]:
-                raise ValueError(f"Cannot combine asymmetric PIM segment cache: {op}")
-            flags.append((resident[0], resident[1]))
+                resident.append(sum(wid in cache[device].items for wid in ids))
+            flags.append((resident[0] / len(groups[0]),
+                          (resident[1] + resident[2]) / (len(groups[1]) + len(groups[2]))))
         return np.asarray(flags, dtype=np.float32).T.reshape(-1)
 
     def _start_segment(self):
         self.prefix = PrefixExecution(self.evaluator, self.snapshot, self.phase, self.workload["prefill_len"])
+        if self.reward_owners is not None:
+            self.snapshot.scheduler.operator_timing = OperatorTiming(self.reward_owners, self.snapshot.now)
         if self.enhanced:
             self.segment_cache = self._read_segment_cache()
 
     def reset(self, *, seed=None, options=None):
+        if self.resume_episode is not None:
+            state, self.resume_episode = self.resume_episode, None
+            obs, info = self.reset(seed=seed, options={"workload": state["workload"]})
+            self.np_random.bit_generator.state = state["rng"]
+            for action in state["actions"]:
+                obs, _, _, _, _ = self.step(np.asarray(action) if self.segment_actions else action)
+            return obs, info
         super().reset(seed=seed)
         if options is not None and "workload" in options:
             self.workload = options["workload"]
@@ -119,6 +130,10 @@ class PlacementEnv(gym.Env):
         self.segment        = self.operator_index = self.decode_completed = self.steps = 0
         self.choices        = {}
         self.reward_horizon = 0.0
+        if self.record_token_times:
+            self.token_times = []
+        if self.checkpoint_episodes:
+            self.episode_actions = []
         self._start_segment()
         return self._observation(), {"normalization_s": self.normalization_s,
                                      "workload": workload_key(self.workload)}
@@ -128,38 +143,54 @@ class PlacementEnv(gym.Env):
             raise RuntimeError("Call reset after the episode terminates")
         if not self.action_space.contains(action):
             raise ValueError(f"Invalid placement action: {action}")
+        if self.checkpoint_episodes:
+            self.episode_actions.append(np.asarray(action).tolist())
         if self.segment_actions:
             return self._step_plan(action)
         self.choices[OPERATORS[self.operator_index]] = int(action)
+        operator_rewards = None
         horizon                                      = self.prefix.advance(self.placement.partial(self.choices)) #推进执行
         self.steps += 1
         self.operator_index += 1
         if self.operator_index                       == len(OPERATORS): #一层结束之后的处理
             assert self.prefix.done
+            if self.record_token_times:
+                self.token_times.append(self.snapshot.now)
             if self.segment > 0:
                 plan                                 = self.placement.plan([self.choices[op] for op in OPERATORS])
                 # 当前 token 已通过前缀执行完成；其余最多 3 个 token 使用同一层间共享决策。
-                tokens = segment_tokens(self.segment, self.decode_length)
+                # 上述为固定间隔 4 的旧设置。变长工况按本段的实际 token 数复用。
+                tokens = segment_tokens(self.segment, self.decode_length, self.max_refresh_interval)
                 for _ in range(tokens - 1):
                     self.evaluator.evaluate(self.snapshot, plan, "decode",
                                             request_shape(self.snapshot, "decode", self.workload["prefill_len"]), inplace=True)
+                    if self.record_token_times:
+                        self.token_times.append(self.snapshot.now)
                 self.decode_completed += tokens
             horizon                                  = self.snapshot.now
+            timing = self.snapshot.scheduler.operator_timing
+            operator_rewards = [-seconds / self.normalization_s for seconds in timing.seconds]
             self.segment += 1
             self.operator_index                      = 0
             self.choices                             = {}
             if self.steps < self.episode_steps:
                 self._start_segment()
 
-        return self._finish_step(horizon)
+        return self._finish_step(horizon, operator_rewards)
+
+    def sampling_state(self):
+        return {"workload": self.workload, "rng": self.np_random.bit_generator.state,
+                "actions": self.episode_actions}
 
     def _step_plan(self, actions):
         plan = self.placement.plan([int(a) for a in actions])
         phase = self.phase
-        tokens = segment_tokens(self.segment, self.decode_length)
+        tokens = segment_tokens(self.segment, self.decode_length, self.max_refresh_interval)
         for _ in range(tokens):
             self.evaluator.evaluate(self.snapshot, plan, phase,
                                     request_shape(self.snapshot, phase, self.workload["prefill_len"]), inplace=True)
+            if self.record_token_times:
+                self.token_times.append(self.snapshot.now)
         if phase == "decode":
             self.decode_completed += tokens
         self.steps += 1
@@ -168,7 +199,7 @@ class PlacementEnv(gym.Env):
             self._start_segment()
         return self._finish_step(self.snapshot.now)
 
-    def _finish_step(self, horizon):
+    def _finish_step(self, horizon, operator_rewards=None):
         # 包括 host 和链路预留的总时间上界；并行工作未延长上界时 reward 可以为 0。
         reward = -(horizon - self.reward_horizon) / self.normalization_s
         self.reward_horizon = horizon
@@ -178,6 +209,9 @@ class PlacementEnv(gym.Env):
                 "batch": self.workload["batch"]}
         if self.known_decode:
             info["decode_len"] = self.decode_length
+        if operator_rewards is not None:
+            # Gym 标量供 Monitor 累计整批耗时，PPO 在计算 GAE 之前使用九个动作各自的奖励。
+            info["operator_rewards"] = operator_rewards
         if terminated:
             info.update(latency_s=self.snapshot.now,
                         speedup=self.normalization_s / self.snapshot.now)

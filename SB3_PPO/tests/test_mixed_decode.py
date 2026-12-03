@@ -6,7 +6,28 @@ import numpy as np
 import pytest
 
 from dops_sb3.env import PlacementEnv
-from dops_sb3.execution import ROOT, full_replay, make_evaluator, segment_count, workload_key
+from dops_sb3.execution import ROOT, full_replay, make_evaluator, refresh_stride, segment_count, segment_tokens, workload_key
+
+
+def test_grid196_budget_refresh_and_tail():
+    spec = json.loads((ROOT / "configs/grid196.json").read_text())
+    lengths = [64, 256, 512, 1024, 2048, 4096, 8192]
+    assert [(w["prefill_len"], w["batch"], w["decode_len"]) for w in spec["train"]] == list(product(lengths, [1, 4, 8, 16], lengths))
+    assert spec["heldout"] == [] and set(spec["training_timesteps"].values()) == {414720}
+    cap = spec["max_refresh_interval"]
+    assert [refresh_stride(d, cap) for d in lengths] == [4, 16, 32, 64, 128, 256, 256]
+    for d in lengths + [1, 7, 67, 641]:
+        tokens = [segment_tokens(s, d, cap) for s in range(1, segment_count(d, cap))]
+        assert sum(tokens) == d and 0 < min(tokens) <= max(tokens) <= cap
+
+
+def test_partial_cache_in_large_batch():
+    w = {"prefill_len": 8192, "batch": 16, "decode_len": 8192}
+    env = PlacementEnv(variant="D", workloads=[w], normalizations={workload_key(w): 1.0}, max_refresh_interval=256)
+    env.reset()
+    observation, *_ = env.step(np.zeros(9, dtype=int))
+    assert env.observation_space.contains(observation)
+    assert any(0 < fraction < 1 for fraction in observation[1:15])
 
 
 def test_formal_decode_grid():

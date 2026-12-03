@@ -11,14 +11,22 @@ DECODE_LENGTH = 64
 REFRESH_TOKENS = 4
 
 
-def segment_count(decode_length):
-    return 1 + (decode_length + REFRESH_TOKENS - 1) // REFRESH_TOKENS
+def refresh_stride(decode_length, max_refresh_interval=None):
+    if max_refresh_interval is None:
+        return REFRESH_TOKENS
+    return min(max_refresh_interval, (decode_length + 15) // 16)
 
 
-def segment_tokens(segment, decode_length):
+def segment_count(decode_length, max_refresh_interval=None):
+    stride = refresh_stride(decode_length, max_refresh_interval)
+    return 1 + (decode_length + stride - 1) // stride
+
+
+def segment_tokens(segment, decode_length, max_refresh_interval=None):
     if segment == 0:
         return 1
-    return min(REFRESH_TOKENS, decode_length - (segment - 1) * REFRESH_TOKENS)
+    stride = refresh_stride(decode_length, max_refresh_interval)
+    return min(stride, decode_length - (segment - 1) * stride)
 
 
 SEGMENTS = segment_count(DECODE_LENGTH)
@@ -71,6 +79,17 @@ class SharedPlacement:
                 raise ValueError(f"Unspecified follower: {nid}")
             self.rules[nid] = (source, shard)
 
+    def reward_owners(self):
+        """每个真实图节点对应一个放置动作。首个固定 LN 的启动开销计给 Q。"""
+        owners = {nid: OPERATORS.index(source) for nid, (source, _) in self.rules.items()}
+        owners["L0_LN"] = OPERATORS.index("Q")
+        for nid in self.compiler.order:
+            if nid not in owners:
+                # K/V 写入和两个 AllReduce 的所有生产者均属于同一个主算子。
+                owner, = {owners[p] for p in self.compiler.dag.predecessors(nid)}
+                owners[nid] = owner
+        return owners
+
     def partial(self, choices):
         mapping = dict(self.compiler.fixed_devices)
         mapping["L0_LN"] = self.npu
@@ -89,6 +108,21 @@ class SharedPlacement:
         if self.compiler.normalize(plan) != plan:
             raise ValueError("Shared placement violates backend constraints")
         return plan
+
+
+class OperatorTiming:
+    """把每次节点提交后整批完成时间上界的增量归入相应主算子。"""
+
+    def __init__(self, owners, start):
+        self.owners = owners
+        self.horizon = start
+        self.seconds = [0.0] * len(OPERATORS)
+
+    def record(self, nid, scheduler):
+        new_horizon = max(self.horizon, scheduler._node_finish_time[nid],
+                          *scheduler.avail.values(), *scheduler.comm.timeline_end.values())
+        self.seconds[self.owners[nid]] += new_horizon - self.horizon
+        self.horizon = new_horizon
 
 
 class PrefixExecution:
@@ -159,9 +193,10 @@ class PrefixExecution:
         return horizon
 
 
-def full_replay(evaluator, segment_actions, prompt_length=PROMPT_LENGTH, batch=1, decode_length=DECODE_LENGTH):
+def full_replay(evaluator, segment_actions, prompt_length=PROMPT_LENGTH, batch=1,
+                decode_length=DECODE_LENGTH, max_refresh_interval=None):
     """原完整执行路径：作为增量执行的参照，也用于固定基线。"""
-    segments = segment_count(decode_length)
+    segments = segment_count(decode_length, max_refresh_interval)
     if len(segment_actions) != segments:
         raise ValueError(f"Expected {segments} segment plans")
     snapshot = cold_snapshot(evaluator, prompt_length, batch, decode_length)
@@ -169,6 +204,6 @@ def full_replay(evaluator, segment_actions, prompt_length=PROMPT_LENGTH, batch=1
     for segment, actions in enumerate(segment_actions):
         phase = "prefill" if segment == 0 else "decode"
         plan = placement.plan(actions)
-        for _ in range(segment_tokens(segment, decode_length)):
+        for _ in range(segment_tokens(segment, decode_length, max_refresh_interval)):
             evaluator.evaluate(snapshot, plan, phase, request_shape(snapshot, phase, prompt_length), inplace=True)
     return snapshot
