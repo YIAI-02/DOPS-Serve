@@ -1,0 +1,16 @@
+{
+  "seed": 20261124,
+  "windows": 8,
+  "requests_per_window": 128,
+  "calibration_requests": 128,
+  "models": ["1.8b", "7b", "14b"],
+  "max_prefill_len": 4096,
+  "max_decode_len": 4096,
+  "max_context_len": 8192,
+  "batch_window_s": 1.0,
+  "max_batch": 16,
+  "load_factors": [0.25, 0.5, 0.7, 0.8, 0.9, 1.0, 1.1],
+  "gamma_cvs": [0.5, 1.0, 2.0, 4.0, 8.0],
+  "include_native_trace": true,
+  "slo": null
+}

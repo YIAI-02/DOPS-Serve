@@ -1,0 +1,52 @@
+{
+  "seed": 20261123,
+  "original_candidates": 16,
+  "new_candidates": 48,
+  "axes": {
+    "h": [
+      2,
+      3,
+      4
+    ],
+    "gamma": [
+      0,
+      0.025,
+      0.1,
+      0.25,
+      0.5,
+      0.8,
+      1.0
+    ],
+    "lambda": [
+      0,
+      0.25,
+      0.5,
+      1.0,
+      2.0
+    ],
+    "prefill_reuse_window": [
+      0,
+      16,
+      64,
+      128,
+      256,
+      512
+    ],
+    "reuse_window": [
+      1,
+      64,
+      128,
+      256,
+      512,
+      1024,
+      2048
+    ]
+  },
+  "fixed": {
+    "far_mode": "both",
+    "eta": 0.0,
+    "amort_alpha": 0.0,
+    "plan_hint_max": 3
+  },
+  "generation": "single-axis coverage around h2_g0.5_p64_d512, then deterministic mixed combinations; effective duplicates excluded"
+}
