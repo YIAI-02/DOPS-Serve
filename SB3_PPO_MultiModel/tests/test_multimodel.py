@@ -156,9 +156,11 @@ def test_native_policy_reload_keeps_three_model_actions(model_context, tmp_path,
         np.testing.assert_array_equal(model.predict(obs, deterministic=True)[0], restored.predict(obs, deterministic=True)[0])
 
 
-def test_old_results_are_not_valid_new_outputs(tmp_path):
+def test_old_results_are_not_valid_new_outputs(tmp_path, monkeypatch):
+    from dops_sb3 import execution
+    monkeypatch.setattr(execution, "ROOT", tmp_path / "SB3_PPO_MultiModel")
     with pytest.raises(ValueError, match="单模型目录已保留"):
-        ensure_new_output(ROOT.with_name(ROOT.name.removesuffix("_MultiModel")) / "runs/new_multimodel")
+        ensure_new_output(tmp_path / "SB3_PPO/runs/new_multimodel")
     assert ensure_new_output(tmp_path / "new") == tmp_path / "new"
 
 
