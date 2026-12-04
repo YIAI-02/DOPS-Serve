@@ -1,0 +1,83 @@
+                 JOBID                 NAME        STATE    CPUS               NODELIST(REASON)
+              17763773        onehot-report      PENDING       1                   (Dependency)
+            17763772_0         onehot-train      PENDING      64                   (Dependency)
+            17763772_1         onehot-train      PENDING      64                   (Dependency)
+            17763772_2         onehot-train      PENDING      64                   (Dependency)
+            17763772_3         onehot-train      PENDING      64                   (Dependency)
+            17763772_4         onehot-train      PENDING      64                   (Dependency)
+            17763772_5         onehot-train      PENDING      64                   (Dependency)
+            17763772_6         onehot-train      PENDING      64                   (Dependency)
+            17763772_7         onehot-train      PENDING      64                   (Dependency)
+            17763772_8         onehot-train      PENDING      64                   (Dependency)
+            17763772_9         onehot-train      PENDING      64                   (Dependency)
+           17763772_10         onehot-train      PENDING      64                   (Dependency)
+           17763772_11         onehot-train      PENDING      64                   (Dependency)
+              17763771     onehot-baselines      RUNNING      64                       l05c36n3
+JobId=17763772 ArrayJobId=17763772 ArrayTaskId=0-11%6 ArrayTaskThrottle=6 JobName=onehot-train
+   UserId=2501111916(70856) GroupId=2501111916(72180) MCS_label=N/A
+   Priority=1000542 Nice=0 Account=hpc2006191081 QOS=high
+   JobState=PENDING Reason=Dependency Dependency=afterok:17763771(unfulfilled)
+   Requeue=1 Restarts=0 BatchFlag=1 Reboot=0 ExitCode=0:0
+   RunTime=00:00:00 TimeLimit=5-00:00:00 TimeMin=N/A
+   SubmitTime=2026-12-04T23:02:57 EligibleTime=Unknown
+   AccrueTime=Unknown
+   StartTime=Unknown EndTime=Unknown Deadline=N/A
+   SuspendTime=None SecsPreSuspend=0 LastSchedEval=2026-12-04T23:02:57 Scheduler=Main
+   Partition=C064M0256G AllocNode:Sid=wm2-login07:1551496
+   ReqNodeList=(null) ExcNodeList=(null)
+   NodeList=
+   NumNodes=1-1 NumCPUs=64 NumTasks=1 CPUs/Task=64 ReqB:S:C:T=0:0:*:1
+   ReqTRES=cpu=64,mem=250G,node=1,billing=64
+   AllocTRES=(null)
+   Socks/Node=* NtasksPerN:B:S:C=0:0:*:* CoreSpec=*
+   MinCPUsNode=64 MinMemoryCPU=4000M MinTmpDiskNode=0
+   Features=(null) DelayBoot=00:00:00
+   OverSubscribe=NO Exclusive=NO Contiguous=0 Licenses=(null) LicensesAlloc=(null) Network=(null)
+   Command=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/slurm/multimodel_hpc.sh
+   SubmitLine=sbatch --parsable -A hpc2006191081 -q high -p C064M0256G -N1 -n1 --open-mode=append -c64 -t5-00:00:00 --requeue --array=0-11%6 --dependency=afterok:17763771 -J onehot-train -o runs/qwen_three_models_onehot_pd_20261204_64cpu/logs/train_%A_%a.out slurm/multimodel_hpc.sh train runs/qwen_three_models_onehot_pd_20261204_64cpu
+   WorkDir=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot
+   StdErr=
+   StdIn=/dev/null
+   StdOut=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/logs/train_17763772_4294967294.out
+   TresPerTask=cpu=64
+
+JobId=17763773 JobName=onehot-report
+   UserId=2501111916(70856) GroupId=2501111916(72180) MCS_label=N/A
+   Priority=1000542 Nice=0 Account=hpc2006191081 QOS=high
+   JobState=PENDING Reason=Dependency Dependency=afterok:17763772_*(unfulfilled)
+   Requeue=1 Restarts=0 BatchFlag=1 Reboot=0 ExitCode=0:0
+   RunTime=00:00:00 TimeLimit=02:00:00 TimeMin=N/A
+   SubmitTime=2026-12-04T23:02:57 EligibleTime=Unknown
+   AccrueTime=Unknown
+   StartTime=Unknown EndTime=Unknown Deadline=N/A
+   SuspendTime=None SecsPreSuspend=0 LastSchedEval=2026-12-04T23:02:57 Scheduler=Main
+   Partition=C064M0256G AllocNode:Sid=wm2-login07:1551496
+   ReqNodeList=(null) ExcNodeList=(null)
+   NodeList=
+   NumNodes=1-1 NumCPUs=1 NumTasks=1 CPUs/Task=1 ReqB:S:C:T=0:0:*:1
+   ReqTRES=cpu=1,mem=4000M,node=1,billing=1
+   AllocTRES=(null)
+   Socks/Node=* NtasksPerN:B:S:C=0:0:*:* CoreSpec=*
+   MinCPUsNode=1 MinMemoryCPU=4000M MinTmpDiskNode=0
+   Features=(null) DelayBoot=00:00:00
+   OverSubscribe=NO Exclusive=NO Contiguous=0 Licenses=(null) LicensesAlloc=(null) Network=(null)
+   Command=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/slurm/multimodel_hpc.sh
+   SubmitLine=sbatch --parsable -A hpc2006191081 -q high -p C064M0256G -N1 -n1 --open-mode=append -c1 -t02:00:00 --dependency=afterok:17763772 -J onehot-report -o runs/qwen_three_models_onehot_pd_20261204_64cpu/logs/report_%A_%a.out slurm/multimodel_hpc.sh report runs/qwen_three_models_onehot_pd_20261204_64cpu
+   WorkDir=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot
+   StdErr=
+   StdIn=/dev/null
+   StdOut=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/logs/report_17763773_4294967294.out
+   TresPerTask=cpu=1
+
+Use via: singularity exec --nv $PYTORCH_SIF <command>
+
+Loading pytorch/24.12-py3
+  Loading requirement: singularity/3.11.3
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 

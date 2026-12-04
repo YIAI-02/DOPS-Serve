@@ -1,0 +1,186 @@
+{
+  "capacity_checks": [
+    {
+      "model_variant": "1.8b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "NPU",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 1879048192,
+        "PIM1": 1879048192
+      },
+      "cache_fractions": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "partial_simulated_s": 1.4167726800220546,
+      "host_wall_s": 0.2520466507412493
+    },
+    {
+      "model_variant": "1.8b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "PIM",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 1879048192,
+        "PIM1": 1879048192
+      },
+      "cache_fractions": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "partial_simulated_s": 16.066625501379246,
+      "host_wall_s": 0.24627349898219109
+    },
+    {
+      "model_variant": "7b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "NPU",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 3758096384,
+        "PIM1": 3758096384
+      },
+      "cache_fractions": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "partial_simulated_s": 5.57655499649991,
+      "host_wall_s": 0.2661449331790209
+    },
+    {
+      "model_variant": "7b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "PIM",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 3758096384,
+        "PIM1": 3758096384
+      },
+      "cache_fractions": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "partial_simulated_s": 73.08995567462982,
+      "host_wall_s": 0.25900158705189824
+    },
+    {
+      "model_variant": "14b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "NPU",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 5368709120,
+        "PIM1": 5368709120
+      },
+      "cache_fractions": [
+        0.75,
+        0.75,
+        0.75,
+        0.75,
+        0.75,
+        0.75,
+        0.762499988079071,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "partial_simulated_s": 30.595286588193,
+      "host_wall_s": 0.3966155890375376
+    },
+    {
+      "model_variant": "14b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "PIM",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 5368709120,
+        "PIM1": 5368709120
+      },
+      "cache_fractions": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "partial_simulated_s": 137.63210786789958,
+      "host_wall_s": 0.4675834937952459
+    }
+  ],
+  "bifocal_replays": [],
+  "evidence": "CPU analytical simulator; no full 4096-token rollout, formal training, or physical-device validation"
+}

@@ -1,0 +1,619 @@
+Loaded pytorch Singularity image:
+  /lustre/software/pytorch/pytorch_24.12-py3.sif
+Use via: singularity exec --nv $PYTORCH_SIF <command>
+
+Loading pytorch/24.12-py3
+  Loading requirement: singularity/3.11.3
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+.....................................                                    [100%]
+37 passed in 270.20s (0:04:30)
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+{
+  "capacity_checks": [
+    {
+      "model_variant": "1.8b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "NPU",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 1879048192,
+        "PIM1": 1879048192
+      },
+      "cache_fractions": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "partial_simulated_s": 1.4167726800220546,
+      "host_wall_s": 0.2520466507412493
+    },
+    {
+      "model_variant": "1.8b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "PIM",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 1879048192,
+        "PIM1": 1879048192
+      },
+      "cache_fractions": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "partial_simulated_s": 16.066625501379246,
+      "host_wall_s": 0.24627349898219109
+    },
+    {
+      "model_variant": "7b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "NPU",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 3758096384,
+        "PIM1": 3758096384
+      },
+      "cache_fractions": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "partial_simulated_s": 5.57655499649991,
+      "host_wall_s": 0.2661449331790209
+    },
+    {
+      "model_variant": "7b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "PIM",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 3758096384,
+        "PIM1": 3758096384
+      },
+      "cache_fractions": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "partial_simulated_s": 73.08995567462982,
+      "host_wall_s": 0.25900158705189824
+    },
+    {
+      "model_variant": "14b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "NPU",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 5368709120,
+        "PIM1": 5368709120
+      },
+      "cache_fractions": [
+        0.75,
+        0.75,
+        0.75,
+        0.75,
+        0.75,
+        0.75,
+        0.762499988079071,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "partial_simulated_s": 30.595286588193,
+      "host_wall_s": 0.3966155890375376
+    },
+    {
+      "model_variant": "14b",
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096,
+      "main_operator_device": "PIM",
+      "checked_scope": "cold prefill plus one decode token, with full KV reservation",
+      "kv_bytes_by_pim": {
+        "PIM0": 5368709120,
+        "PIM1": 5368709120
+      },
+      "cache_fractions": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "partial_simulated_s": 137.63210786789958,
+      "host_wall_s": 0.4675834937952459
+    }
+  ],
+  "bifocal_replays": [],
+  "evidence": "CPU analytical simulator; no full 4096-token rollout, formal training, or physical-device validation"
+}
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+Using cpu device
+Wrapping the env in a DummyVecEnv.
+/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/.hpc-venv/lib/python3.12/site-packages/stable_baselines3/ppo/ppo.py:155: UserWarning: You have specified a mini-batch size of 64, but because the `RolloutBuffer` is of size `n_steps * n_envs = 252`, after every 3 untruncated mini-batches, there will be a truncated mini-batch of size 60
+We recommend using a `batch_size` that is a factor of `n_steps * n_envs`.
+Info: (n_steps=252 and n_envs=1)
+  warnings.warn(
+Logging to /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/A/seed0
+-----------------------------------------------
+| eval/                            |          |
+|    mean_reward                   | -0.53    |
+|    normalized_latency            | 0.53     |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.061    |
+|    qwen_14b_p64_b1_d4/latency_s  | 0.477    |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.448    |
+| rollout/                         |          |
+|    latency_s                     | 0.564    |
+|    speedup                       | 1.18     |
+-----------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 45       |
+|    ep_rew_mean     | -1.01    |
+| time/              |          |
+|    fps             | 40       |
+|    iterations      | 1        |
+|    time_elapsed    | 6        |
+|    total_timesteps | 252      |
+---------------------------------
+---------------------------------------------------
+| eval/                            |              |
+|    mean_reward                   | -0.347       |
+|    normalized_latency            | 0.347        |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.0458       |
+|    qwen_14b_p64_b1_d4/latency_s  | 0.374        |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.225        |
+| rollout/                         |              |
+|    latency_s                     | 0.336        |
+|    speedup                       | 1.4          |
+| train/                           |              |
+|    approx_kl                     | 0.0021507528 |
+|    clip_fraction                 | 0            |
+|    clip_range                    | 0.2          |
+|    entropy_loss                  | -0.692       |
+|    explained_variance            | -0.774       |
+|    learning_rate                 | 0.0003       |
+|    loss                          | -0.146       |
+|    n_updates                     | 10           |
+|    policy_gradient_loss          | -0.00237     |
+|    value_loss                    | 0.0575       |
+---------------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 45       |
+|    ep_rew_mean     | -0.925   |
+| time/              |          |
+|    fps             | 39       |
+|    iterations      | 2        |
+|    time_elapsed    | 12       |
+|    total_timesteps | 504      |
+---------------------------------
+-------------------------------------------
+| time/                   |               |
+|    total_timesteps      | 504           |
+| train/                  |               |
+|    approx_kl            | 0.00011850288 |
+|    clip_fraction        | 0             |
+|    clip_range           | 0.2           |
+|    entropy_loss         | -0.69         |
+|    explained_variance   | 0.784         |
+|    learning_rate        | 0.0003        |
+|    loss                 | -0.139        |
+|    n_updates            | 20            |
+|    policy_gradient_loss | -0.000695     |
+|    value_loss           | 0.0135        |
+-------------------------------------------
+Saved run: /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/A/seed0
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+{
+  "verified": true,
+  "actual_timesteps": 504,
+  "env_steps_per_s": 39.48816720051575,
+  "final_reward": -0.3465072931092877,
+  "smoke": true
+}
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+Using cpu device
+Wrapping the env in a DummyVecEnv.
+/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/.hpc-venv/lib/python3.12/site-packages/stable_baselines3/ppo/ppo.py:155: UserWarning: You have specified a mini-batch size of 64, but because the `RolloutBuffer` is of size `n_steps * n_envs = 252`, after every 3 untruncated mini-batches, there will be a truncated mini-batch of size 60
+We recommend using a `batch_size` that is a factor of `n_steps * n_envs`.
+Info: (n_steps=252 and n_envs=1)
+  warnings.warn(
+Logging to /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/B/seed0
+-----------------------------------------------
+| eval/                            |          |
+|    mean_reward                   | -1.6     |
+|    normalized_latency            | 1.6      |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.0986   |
+|    qwen_14b_p64_b1_d4/latency_s  | 3.56     |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.49     |
+| rollout/                         |          |
+|    latency_s                     | 0.652    |
+|    speedup                       | 1.03     |
+-----------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 45       |
+|    ep_rew_mean     | -1.1     |
+| time/              |          |
+|    fps             | 38       |
+|    iterations      | 1        |
+|    time_elapsed    | 6        |
+|    total_timesteps | 252      |
+---------------------------------
+---------------------------------------------------
+| eval/                            |              |
+|    mean_reward                   | -1           |
+|    normalized_latency            | 1            |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.131        |
+|    qwen_14b_p64_b1_d4/latency_s  | 1.08         |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.653        |
+| rollout/                         |              |
+|    latency_s                     | 0.488        |
+|    speedup                       | 0.967        |
+| train/                           |              |
+|    approx_kl                     | 0.0005723923 |
+|    clip_fraction                 | 0            |
+|    clip_range                    | 0.2          |
+|    entropy_loss                  | -0.693       |
+|    explained_variance            | -1.33        |
+|    learning_rate                 | 0.0003       |
+|    loss                          | -0.124       |
+|    n_updates                     | 10           |
+|    policy_gradient_loss          | -0.00178     |
+|    value_loss                    | 0.0832       |
+---------------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 45       |
+|    ep_rew_mean     | -1.1     |
+| time/              |          |
+|    fps             | 39       |
+|    iterations      | 2        |
+|    time_elapsed    | 12       |
+|    total_timesteps | 504      |
+---------------------------------
+-----------------------------------------
+| time/                   |             |
+|    total_timesteps      | 504         |
+| train/                  |             |
+|    approx_kl            | 0.013246179 |
+|    clip_fraction        | 0.106       |
+|    clip_range           | 0.2         |
+|    entropy_loss         | -0.681      |
+|    explained_variance   | 0.663       |
+|    learning_rate        | 0.0003      |
+|    loss                 | -0.191      |
+|    n_updates            | 20          |
+|    policy_gradient_loss | -0.0147     |
+|    value_loss           | 0.0281      |
+-----------------------------------------
+Saved run: /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/B/seed0
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+{
+  "verified": true,
+  "actual_timesteps": 504,
+  "env_steps_per_s": 38.70397693384698,
+  "final_reward": -0.34702387137443697,
+  "smoke": true
+}
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+Using cpu device
+Wrapping the env in a DummyVecEnv.
+Logging to /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/C/seed0
+-----------------------------------------------
+| eval/                            |          |
+|    mean_reward                   | -0.403   |
+|    normalized_latency            | 0.403    |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.0527   |
+|    qwen_14b_p64_b1_d4/latency_s  | 0.446    |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.258    |
+| rollout/                         |          |
+|    latency_s                     | 0.707    |
+|    speedup                       | 1.28     |
+-----------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 5        |
+|    ep_rew_mean     | -1.09    |
+| time/              |          |
+|    fps             | 6        |
+|    iterations      | 1        |
+|    time_elapsed    | 41       |
+|    total_timesteps | 256      |
+---------------------------------
+--------------------------------------------------
+| eval/                            |             |
+|    mean_reward                   | -0.342      |
+|    normalized_latency            | 0.342       |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.0454      |
+|    qwen_14b_p64_b1_d4/latency_s  | 0.368       |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.223       |
+| rollout/                         |             |
+|    latency_s                     | 0.741       |
+|    speedup                       | 1.81        |
+| train/                           |             |
+|    approx_kl                     | 0.008340867 |
+|    clip_fraction                 | 0.0785      |
+|    clip_range                    | 0.2         |
+|    entropy_loss                  | -6.23       |
+|    explained_variance            | -0.696      |
+|    learning_rate                 | 0.0003      |
+|    loss                          | -1.26       |
+|    n_updates                     | 10          |
+|    policy_gradient_loss          | -0.0149     |
+|    value_loss                    | 0.147       |
+--------------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 5        |
+|    ep_rew_mean     | -1.03    |
+| time/              |          |
+|    fps             | 6        |
+|    iterations      | 2        |
+|    time_elapsed    | 84       |
+|    total_timesteps | 512      |
+---------------------------------
+-----------------------------------------
+| time/                   |             |
+|    total_timesteps      | 512         |
+| train/                  |             |
+|    approx_kl            | 0.014858084 |
+|    clip_fraction        | 0.134       |
+|    clip_range           | 0.2         |
+|    entropy_loss         | -6.22       |
+|    explained_variance   | 0.799       |
+|    learning_rate        | 0.0003      |
+|    loss                 | -1.28       |
+|    n_updates            | 20          |
+|    policy_gradient_loss | -0.033      |
+|    value_loss           | 0.0264      |
+-----------------------------------------
+Saved run: /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/C/seed0
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+{
+  "verified": true,
+  "actual_timesteps": 512,
+  "env_steps_per_s": 6.020175009909724,
+  "final_reward": -0.39149420778868266,
+  "smoke": true
+}
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+Using cpu device
+Wrapping the env in a DummyVecEnv.
+Logging to /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/D/seed0
+-----------------------------------------------
+| eval/                            |          |
+|    mean_reward                   | -0.502   |
+|    normalized_latency            | 0.502    |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.0738   |
+|    qwen_14b_p64_b1_d4/latency_s  | 0.58     |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.266    |
+| rollout/                         |          |
+|    latency_s                     | 0.63     |
+|    speedup                       | 1.43     |
+-----------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 5        |
+|    ep_rew_mean     | -0.995   |
+| time/              |          |
+|    fps             | 6        |
+|    iterations      | 1        |
+|    time_elapsed    | 41       |
+|    total_timesteps | 256      |
+---------------------------------
+--------------------------------------------------
+| eval/                            |             |
+|    mean_reward                   | -0.438      |
+|    normalized_latency            | 0.438       |
+|    qwen_1.8b_p64_b1_d4/latency_s | 0.0557      |
+|    qwen_14b_p64_b1_d4/latency_s  | 0.504       |
+|    qwen_7b_p64_b1_d4/latency_s   | 0.277       |
+| rollout/                         |             |
+|    latency_s                     | 0.852       |
+|    speedup                       | 1.6         |
+| train/                           |             |
+|    approx_kl                     | 0.012157746 |
+|    clip_fraction                 | 0.135       |
+|    clip_range                    | 0.2         |
+|    entropy_loss                  | -6.23       |
+|    explained_variance            | -0.429      |
+|    learning_rate                 | 0.0003      |
+|    loss                          | -1.26       |
+|    n_updates                     | 10          |
+|    policy_gradient_loss          | -0.022      |
+|    value_loss                    | 0.0862      |
+--------------------------------------------------
+---------------------------------
+| rollout/           |          |
+|    ep_len_mean     | 5        |
+|    ep_rew_mean     | -1.05    |
+| time/              |          |
+|    fps             | 6        |
+|    iterations      | 2        |
+|    time_elapsed    | 84       |
+|    total_timesteps | 512      |
+---------------------------------
+----------------------------------------
+| time/                   |            |
+|    total_timesteps      | 512        |
+| train/                  |            |
+|    approx_kl            | 0.01081568 |
+|    clip_fraction        | 0.0777     |
+|    clip_range           | 0.2        |
+|    entropy_loss         | -6.22      |
+|    explained_variance   | 0.534      |
+|    learning_rate        | 0.0003     |
+|    loss                 | -1.25      |
+|    n_updates            | 20         |
+|    policy_gradient_loss | -0.0177    |
+|    value_loss           | 0.0713     |
+----------------------------------------
+Saved run: /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/preflight/D/seed0
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+DEBUG: Loaded hardware config from /lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/backend/src/examples/hardware_1npu_2aim.json
+{
+  "verified": true,
+  "actual_timesteps": 512,
+  "env_steps_per_s": 6.033024319922989,
+  "final_reward": -0.4211637614004858,
+  "smoke": true
+}
+15:4: not a valid test operator:  
+15:4: not a valid test operator: 12.6
+21:4: not a valid test operator: (
+21:4: not a valid test operator: 
+{
+  "completed_runs": 4,
+  "expected_runs": 12,
+  "threshold": null,
+  "primary_stage": "final",
+  "seed_selection": "all seeds; no winner selected",
+  "std": "sample standard deviation (ddof=1)",
+  "metric": "equal-weight mean T / PD T over the 3 training workloads",
+  "generalization": "0 held-out workloads, final models only; excluded from selection"
+}

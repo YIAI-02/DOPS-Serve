@@ -1,0 +1,65 @@
+{
+  "job_id": 17763739,
+  "state": "COMPLETED",
+  "exit_code": "0:0",
+  "tests": {
+    "name": "pytest",
+    "errors": "0",
+    "failures": "0",
+    "skipped": "0",
+    "tests": "37",
+    "time": "270.125",
+    "timestamp": "2026-12-04T22:51:36.068183+08:00",
+    "hostname": "l01c01n2"
+  },
+  "smoke_runs": [
+    {
+      "variant": "A",
+      "steps": 504,
+      "reward_and_timeline": "pd",
+      "model_encoding": "one_hot",
+      "finite_diagnostic_metrics": 8
+    },
+    {
+      "variant": "B",
+      "steps": 504,
+      "reward_and_timeline": "pd",
+      "model_encoding": "one_hot",
+      "finite_diagnostic_metrics": 8
+    },
+    {
+      "variant": "C",
+      "steps": 512,
+      "reward_and_timeline": "pd",
+      "model_encoding": "one_hot",
+      "finite_diagnostic_metrics": 8
+    },
+    {
+      "variant": "D",
+      "steps": 512,
+      "reward_and_timeline": "pd",
+      "model_encoding": "one_hot",
+      "finite_diagnostic_metrics": 8
+    }
+  ],
+  "versions": {
+    "python": "3.12.3",
+    "platform": "Linux-4.18.0-425.3.1.el8.x86_64-x86_64-with-glibc2.39",
+    "stable-baselines3": "2.9.2",
+    "gymnasium": "1.4.0",
+    "torch": "2.14.1+cpu",
+    "numpy": "2.3.5",
+    "tensorboard": "2.21.0"
+  },
+  "report": {
+    "completed_runs": 4,
+    "expected_runs": 12,
+    "threshold": null,
+    "primary_stage": "final",
+    "seed_selection": "all seeds; no winner selected",
+    "std": "sample standard deviation (ddof=1)",
+    "metric": "equal-weight mean T / PD T over the 3 training workloads",
+    "generalization": "0 held-out workloads, final models only; excluded from selection"
+  },
+  "evidence_scope": "PPO integration on CPU analytical simulator; smoke runs do not demonstrate convergence"
+}

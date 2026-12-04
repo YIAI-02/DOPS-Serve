@@ -1,0 +1,20 @@
+{
+  "variant": "D",
+  "seed": 0,
+  "reward_baseline": "pd",
+  "episode_unit": "synchronous batch",
+  "observation_baseline": "pd",
+  "model_feature_transform": "one_hot",
+  "model_order": [
+    "1.8b",
+    "7b",
+    "14b"
+  ],
+  "requested_timesteps": 512,
+  "evaluation_interval_steps": 256,
+  "episode_steps_by_workload": {
+    "qwen_1.8b_p64_b1_d4": 5,
+    "qwen_7b_p64_b1_d4": 5,
+    "qwen_14b_p64_b1_d4": 5
+  }
+}

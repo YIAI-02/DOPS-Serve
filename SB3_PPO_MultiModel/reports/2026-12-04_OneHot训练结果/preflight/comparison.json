@@ -1,0 +1,10 @@
+{
+  "completed_runs": 4,
+  "expected_runs": 12,
+  "threshold": null,
+  "primary_stage": "final",
+  "seed_selection": "all seeds; no winner selected",
+  "std": "sample standard deviation (ddof=1)",
+  "metric": "equal-weight mean T / PD T over the 3 training workloads",
+  "generalization": "0 held-out workloads, final models only; excluded from selection"
+}

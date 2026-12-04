@@ -1,0 +1,20 @@
+{
+  "C_by_workload_s": {
+    "qwen_1.8b_p64_b1_d4": 0.09864293697400296,
+    "qwen_7b_p64_b1_d4": 0.4904172182174656,
+    "qwen_14b_p64_b1_d4": 3.5632689316419817
+  },
+  "source": "cold all_npu full batch for each workload",
+  "observation_baseline": "pd",
+  "observation_C_by_workload_s": {
+    "qwen_1.8b_p64_b1_d4": 0.13134522140935417,
+    "qwen_7b_p64_b1_d4": 0.6530479790213225,
+    "qwen_14b_p64_b1_d4": 1.0808924498980197
+  },
+  "reward_baseline": "pd",
+  "reward_C_by_workload_s": {
+    "qwen_1.8b_p64_b1_d4": 0.13134522140935417,
+    "qwen_7b_p64_b1_d4": 0.6530479790213225,
+    "qwen_14b_p64_b1_d4": 1.0808924498980197
+  }
+}

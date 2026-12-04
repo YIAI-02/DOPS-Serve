@@ -1,0 +1,123 @@
+{
+  "cluster": "PKU wm2",
+  "branch": "codex/onehot",
+  "submitted_at": "2026-12-04T23:02:57+08:00",
+  "remote_source": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot",
+  "run": "runs/qwen_three_models_onehot_pd_20261204_64cpu",
+  "preflight": {
+    "job_id": 17763739,
+    "state": "COMPLETED",
+    "exit_code": "0:0",
+    "tests_passed": 37
+  },
+  "baselines": {
+    "job_id": 17763771,
+    "observed_state": "RUNNING"
+  },
+  "training": {
+    "array_job_id": 17763772,
+    "array": "0-11%6",
+    "dependency": "afterok:17763771",
+    "cpus_per_task": 64,
+    "time_limit": "5-00:00:00",
+    "timesteps_per_task": 1002240,
+    "total_timesteps": 12026880,
+    "workloads": 432,
+    "reward_baseline": "pd",
+    "timeline_baseline": "pd",
+    "model_encoding": "one_hot",
+    "primary_stage": "final"
+  },
+  "report": {
+    "job_id": 17763773,
+    "dependency": "afterok:17763772",
+    "observed_state": "PENDING"
+  },
+  "generalization_submitted": false,
+  "runs": [
+    {
+      "job_id": "17763772_0",
+      "variant": "A",
+      "seed": 0,
+      "observed_state": "PENDING",
+      "path": "A/seed0"
+    },
+    {
+      "job_id": "17763772_1",
+      "variant": "A",
+      "seed": 1,
+      "observed_state": "PENDING",
+      "path": "A/seed1"
+    },
+    {
+      "job_id": "17763772_2",
+      "variant": "A",
+      "seed": 2,
+      "observed_state": "PENDING",
+      "path": "A/seed2"
+    },
+    {
+      "job_id": "17763772_3",
+      "variant": "B",
+      "seed": 0,
+      "observed_state": "PENDING",
+      "path": "B/seed0"
+    },
+    {
+      "job_id": "17763772_4",
+      "variant": "B",
+      "seed": 1,
+      "observed_state": "PENDING",
+      "path": "B/seed1"
+    },
+    {
+      "job_id": "17763772_5",
+      "variant": "B",
+      "seed": 2,
+      "observed_state": "PENDING",
+      "path": "B/seed2"
+    },
+    {
+      "job_id": "17763772_6",
+      "variant": "C",
+      "seed": 0,
+      "observed_state": "PENDING",
+      "path": "C/seed0"
+    },
+    {
+      "job_id": "17763772_7",
+      "variant": "C",
+      "seed": 1,
+      "observed_state": "PENDING",
+      "path": "C/seed1"
+    },
+    {
+      "job_id": "17763772_8",
+      "variant": "C",
+      "seed": 2,
+      "observed_state": "PENDING",
+      "path": "C/seed2"
+    },
+    {
+      "job_id": "17763772_9",
+      "variant": "D",
+      "seed": 0,
+      "observed_state": "PENDING",
+      "path": "D/seed0"
+    },
+    {
+      "job_id": "17763772_10",
+      "variant": "D",
+      "seed": 1,
+      "observed_state": "PENDING",
+      "path": "D/seed1"
+    },
+    {
+      "job_id": "17763772_11",
+      "variant": "D",
+      "seed": 2,
+      "observed_state": "PENDING",
+      "path": "D/seed2"
+    }
+  ]
+}
