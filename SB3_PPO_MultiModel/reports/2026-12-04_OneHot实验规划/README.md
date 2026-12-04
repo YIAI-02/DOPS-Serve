@@ -1,6 +1,6 @@
-# One-hot 多模型实验方案（待整体确认）
+# One-hot 多模型实验方案（已确认）
 
-日期：2026-12-04。状态：训练参数和结果选用已逐项确定，待整体确认后实施；尚未修改训练代码或提交作业。
+日期：2026-12-04。状态：用户已确认方案并授权实现和提交 12 份训练；代码已实现。提交目标按用户最新指示改为北大 wm2 HPC，验收及实际作业状态见 [本轮记录](../2026-12-04_OneHot训练结果/README.md)。
 
 ## 已确定的实验合同
 
@@ -20,7 +20,7 @@
 ## 分支与基线
 
 - 分支：`codex/onehot`，从远端 `main` 的 2026-12-03 “Sync current single-model and multimodel PPO training code” 建立。
-- 本轮通过 GitHub 连接记录方案，原本地未提交工作保持原状；实现时使用该分支的独立工作区。
+- 本轮在该分支的独立工作区实现，原本地未提交工作保持原状。
 - 两条实验应采用同一基线、PD 时间尺度、工况、预算和评估协议。
 - 后端为解析模拟。旧 log1p 结果作为历史参考；本轮还调整 A/C 输入尺度及 C/D 奖励，不能把相对旧结果的变化全部归因于编码。
 
@@ -37,10 +37,10 @@
 - [env.py](../../dops_sb3/env.py)、[train.py](../../dops_sb3/train.py)：one-hot、A/C 输入 PD、四组奖励 PD及对应元数据。不能将所有 normalization_s 直接替换，否则会误改全 NPU speedup。
 - [multimodel_report.py](../../dops_sb3/multimodel_report.py)：修正硬编码的模型编码元数据；本轮不用其依赖 Bifocal 的全套报告流程。
 - [mixed_results.py](../../dops_sb3/mixed_results.py)、[plot.py](../../dops_sb3/plot.py)：复用训练内汇总，修正“全 NPU”文字口径，补逐 LLM 及收敛诊断。
-- [submit_multimodel_boya.sh](../../slurm/submit_multimodel_boya.sh)：当前只提交数组 0–5 且未传 pd，需覆盖 0–11 并显式传 pd。底层 [multimodel_boya.sh](../../slurm/multimodel_boya.sh) 的 train 已能处理 12 份，完成后不会自动启动 arrival。
+- [submit_multimodel_hpc.sh](../../slurm/submit_multimodel_hpc.sh)：验收成功后提交固定基线、数组 0–11 和训练内报告；底层 [multimodel_hpc.sh](../../slurm/multimodel_hpc.sh) 对四组显式传 pd，不提交 Bifocal 或 arrival。数组最多并发 6 项，每项 64 CPU、时限 5 天，训练步数保持原预算。
 - 最小验收覆盖三模型固定编码、四组观测维度、PD 时间线/奖励、全 NPU speedup 口径、保存重载和短训练；沿用现有测试入口。
 
-执行顺序：本地修改 → 上传博雅独立源码目录并逐文件核对 → 计算节点 PPO 预检 → 432 工况固定基线 → 数组 0–11 训练 → 训练内报告。
+执行顺序：本地修改 → 建立 wm2 login/data 持久 SSH 连接 → 经 data 上传独立源码目录并逐文件核对 → login 提交计算节点 PPO 预检 → 432 工况固定基线 → 数组 0–11 训练 → 训练内报告。
 
 本轮不调用 `post_training_generalization.py --launch`、arrival 提交入口或依赖 Bifocal 的 report 阶段。现有 preflight 含 Bifocal 短回放，实现时采用仅覆盖本次 PPO 改动的预检。训练内报告复用 `python -m dops_sb3.plot <实验根目录> --compare`。
 
@@ -57,12 +57,12 @@
 
 ## 工件与交付路径
 
-以下新路径在实施时建立，当前仅有 GitHub 分支中的本方案：
+本轮使用以下独立路径：
 
 - 本地独立工作区：`/Users/jiaqiyang/Desktop/Daily_2026/02_Projects/DOPSRT/DOPS-Serve-onehot`，检出 `codex/onehot`。
 - 源码范围：工作区内 `SB3_PPO_MultiModel/`；只改上述环境、训练、元数据、报告、测试和必要 Slurm 入口。
-- 博雅独立源码目录：`/ceph/home/bonan01/workspace/DOPSRT_SB3_PPO_OneHot`。
+- wm2 独立源码目录：`/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot`。
 - 训练工件：独立源码目录内 `runs/qwen_three_models_onehot_pd_20261204_64cpu/`，包含 `A/seed0` 至 `D/seed2` 的配置、Initial/Best/Final、checkpoint 和原生日志。
 - 本地结果报告：工作区内 `SB3_PPO_MultiModel/reports/2026-12-04_OneHot训练结果/`，保留逐 seed、逐模型、逐工况表格及收敛曲线。
 
-整体方案确认后，执行本地实现、必要验收、博雅同步与逐文件内容核对，再提交 12 份训练。仅完成当前预算，依据收敛报告另行决定加训；不串联到达场景或泛化任务。
+本轮执行本地实现、必要验收、wm2 同步与逐文件内容核对，再提交 12 份训练。仅完成当前预算，依据收敛报告另行决定加训；不串联到达场景或泛化任务。

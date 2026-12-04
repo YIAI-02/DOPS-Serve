@@ -11,14 +11,13 @@
 - `loss.png` 和汇总诊断图保留原生 policy/value/total loss、explained variance、entropy、KL、clip fraction 和学习率。总 loss 不是逐 episode loss，收敛需结合性能曲线判断。
 - 只运行训练及训练内评估，不串联到达场景、泛化或 Bifocal 搜索。以下旧日期段落保留历史实验语义。
 
-在博雅独立源码目录完成同步核对后，先在计算节点运行 `slurm/multimodel_boya.sh preflight <新实验目录> pd`。通过后提交固定基线，再运行：
+本轮按用户指定在北大 wm2 HPC 提交。源码隔离在 `/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot`，经 data 节点上传并逐文件比较，login 节点只检查与提交，测试和训练均在 Slurm 计算节点执行。复用原 `.hpc-venv`，先提交 `slurm/multimodel_hpc.sh preflight <新实验目录>`。预检成功后在 login 节点运行：
 
 ```bash
-module load slurm
-bash slurm/submit_multimodel_boya.sh <新实验目录> <固定基线作业号> pd
+bash slurm/submit_multimodel_hpc.sh <新实验目录> <预检作业号>
 ```
 
-该入口提交数组 `0–11%2`，每任务 64 CPU，并在全部任务成功后运行训练内汇总；不会启动 arrival。也可手动运行 `python -m dops_sb3.plot <实验目录> --compare`。方案与实施记录见 [one-hot 规划](reports/2026-12-04_OneHot实验规划/README.md)。
+该入口先生成 432 工况固定基线，成功后启动数组 `0–11%6`，每任务 64 CPU、时限 5 天，沿用 wm2 原资源设置。全部任务成功后运行训练内汇总；不会启动 arrival。也可在计算节点手动运行 `python -m dops_sb3.plot <实验目录> --compare`。方案与实施记录见 [one-hot 规划](reports/2026-12-04_OneHot实验规划/README.md) 和 [本轮提交记录](reports/2026-12-04_OneHot训练结果/README.md)。
 
 本目录独立于现有 `../SB3_PPO/`。旧目录中的代码、checkpoint、训练日志和报告原地保留；新代码和新结果全部写在 `SB3_PPO_MultiModel/`，不能把本目录同步到旧 HPC 工作目录。
 

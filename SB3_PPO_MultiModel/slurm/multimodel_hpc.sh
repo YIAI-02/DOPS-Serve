@@ -9,17 +9,26 @@ export MPLCONFIGDIR="$PWD/.mpl-cache"
 # 沿用已验收的 CPU 依赖环境，同时隔离容器自带的旧 Torch 动态库。
 python_cmd=(singularity exec "$PYTORCH_SIF" env -u PYTHONPATH -u LD_PRELOAD
     LD_LIBRARY_PATH="$PWD/.hpc-venv/lib/python3.12/site-packages/torch/lib" .hpc-venv/bin/python)
-stage=${1:?preflight, train, recover, bifocal, select, report}
+stage=${1:?preflight, baselines, train, recover, bifocal, select, report}
 root=${2:?new experiment directory}
 workers=${SLURM_CPUS_PER_TASK:-1}
 "${python_cmd[@]}" -c 'import sys; from dops_sb3.execution import ensure_new_output; ensure_new_output(sys.argv[1])' "$root"
 
 case "$stage" in
     preflight)
-        mkdir -p "$root/preflight_hpc"
-        "${python_cmd[@]}" -m pytest tests/test_multimodel.py tests/test_multimodel_report.py tests/test_multimodel_training.py \
-            -q --junitxml="$root/preflight_hpc/tests.xml"
-        "${python_cmd[@]}" -m dops_sb3.preflight_multimodel "$root/preflight_hpc"
+        mkdir -p "$root/preflight"
+        "${python_cmd[@]}" -m pytest tests/test_multimodel.py tests/test_multimodel_report.py tests/test_multimodel_training.py tests/test_onehot_report.py \
+            -q --junitxml="$root/preflight/tests.xml"
+        "${python_cmd[@]}" -m dops_sb3.preflight_multimodel "$root/preflight" --skip-bifocal
+        for variant in A B C D; do
+            "${python_cmd[@]}" -u -m dops_sb3.train --smoke --variant "$variant" --seed 0 --n-envs 1 \
+                --workloads configs/multimodel_smoke.json --reward-baseline pd --out "$root/preflight/$variant/seed0"
+            "${python_cmd[@]}" -m dops_sb3.verify_run "$root/preflight/$variant/seed0"
+        done
+        "${python_cmd[@]}" -m dops_sb3.plot "$root/preflight" --compare
+        ;;
+    baselines)
+        "${python_cmd[@]}" -u -m dops_sb3.fixed_baselines configs/multimodel432.json "$root/baselines.json" --workers "$workers"
         ;;
     train|recover)
         index=${SLURM_ARRAY_TASK_ID:?}
@@ -41,7 +50,7 @@ case "$stage" in
         rc=0
         "${python_cmd[@]}" -u -m dops_sb3.train --variant "$variant" --seed "$seed" --n-envs "$workers" \
             --workloads configs/multimodel432.json --fixed-baselines "$root/baselines.json" \
-            --slurm-resume --out "$out" "${recovery_args[@]}" || rc=$?
+            --reward-baseline pd --slurm-resume --out "$out" "${recovery_args[@]}" || rc=$?
         if [[ $rc == 75 ]]; then
             scontrol requeue "${SLURM_ARRAY_JOB_ID}_$index"
             exit 0
@@ -57,7 +66,7 @@ case "$stage" in
         "${python_cmd[@]}" -u -m dops_sb3.bifocal_multimodel select "$root/bifocal" --workers "$workers"
         ;;
     report)
-        "${python_cmd[@]}" -m dops_sb3.multimodel_report "$root"
+        "${python_cmd[@]}" -m dops_sb3.plot "$root" --compare
         ;;
     *) printf 'Unknown stage: %s\n' "$stage" >&2; exit 2 ;;
 esac
