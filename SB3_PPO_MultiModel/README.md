@@ -43,14 +43,14 @@ data 节点同步、login 节点提交，Python 与测试只在计算节点运�
 wm2 工作目录为 `/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiHead`。依赖复用 `.hpc-venv`，实验输出为 `runs/qwen_three_models_multihead_pd_20261205_64cpu`。代码经 data 节点同步并逐文件比较后，在 login 提交计算节点预检：
 
 ```bash
-sbatch -A hpc2006191081 -q high -p C064M0256G -N1 -n1 -c64 -t02:00:00 \
+sbatch -A hpc2006191081 -q high -p C064M0256G -N1 -n1 -c16 --mem=64G -t00:30:00 \
   -J modelhead-check -o runs/qwen_three_models_multihead_pd_20261205_64cpu/logs/preflight_%j.out \
   slurm/multihead_hpc.sh preflight runs/qwen_three_models_multihead_pd_20261205_64cpu
-# 计算节点预检成功、同口径432项基线已就位后：
+# 同口径432项基线已就位后提交；训练通过 afterok 等待计算节点预检成功：
 bash slurm/submit_multihead_hpc.sh runs/qwen_three_models_multihead_pd_20261205_64cpu <预检作业号>
 ```
 
-提交脚本创建0–11数组，索引按 `A0,A1,A2,B0,…,D2` 排列，每项64 CPU。单次时限5天，提前6小时在完整 PPO 更新边界保存状态并自动重排；汇总作业等待全部12项成功结束。SSH断开不影响 Slurm 作业。
+预检在较小CPU资源块上完成2/64环境的正确性与恢复测试；正式训练每项64 CPU。提交脚本创建0–11数组，索引按 `A0,A1,A2,B0,…,D2` 排列，依赖预检成功后才启动。单次时限5天，提前6小时在完整 PPO 更新边界保存状态并自动重排；汇总作业等待全部12项成功结束。SSH断开不影响 Slurm 作业。
 
 当前执行与验收记录见 `reports/2026-12-05_多输出头wm2训练/README.md`。以下历史章节保留各自当时的输入、奖励与实验范围。
 
