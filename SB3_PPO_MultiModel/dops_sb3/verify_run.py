@@ -41,7 +41,8 @@ def verify_run(out, workers=1):
                            normalizations=summary["normalization_by_workload_s"],
                            reward_normalizations=summary.get("reward_normalization_by_workload_s"),
                            max_refresh_interval=workloads.get("max_refresh_interval"),
-                           record_token_times=record_token_times)
+                           record_token_times=record_token_times,
+                           model_heads=experiment.get("model_heads", False))
     else:
         env = PlacementEnv(normalization_s=summary["normalization_s"], variant=summary.get("variant", "A"),
                            record_token_times=record_token_times)

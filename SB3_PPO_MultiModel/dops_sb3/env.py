@@ -4,7 +4,7 @@ import numpy as np
 from gymnasium import spaces
 
 from .execution import (
-    DECODE_LENGTH, MODEL_FIELDS, OPERATORS, PROMPT_LENGTH,
+    DECODE_LENGTH, MODEL_FIELDS, MODEL_VARIANTS, OPERATORS, PROMPT_LENGTH,
     OperatorTiming, PrefixExecution, SharedPlacement, cold_snapshot, full_replay, make_evaluator, request_shape,
     model_shapes, segment_count, segment_tokens, workload_key,
 )
@@ -16,11 +16,12 @@ class PlacementEnv(gym.Env):
     def __init__(self, evaluator=None, normalization_s=None, variant="A", *,
                  workloads=None, normalizations=None, max_refresh_interval=None, record_token_times=False,
                  checkpoint_episodes=False, resume_episode=None, evaluators=None, reward_normalizations=None,
-                 reserved_decode_tokens=None):
+                 reserved_decode_tokens=None, model_heads=False):
         super().__init__()
         self.max_refresh_interval = max_refresh_interval
         self.record_token_times = record_token_times
         self.reserved_decode_tokens = reserved_decode_tokens
+        self.model_heads = model_heads
         self.checkpoint_episodes = checkpoint_episodes
         self.resume_episode = resume_episode
         self.workload_features = workloads is not None
@@ -34,7 +35,8 @@ class PlacementEnv(gym.Env):
             {name: make_evaluator(name) for name in dict.fromkeys(w["model_variant"] for w in self.workloads)}
             if self.model_conditioned else {None: evaluator if evaluator is not None else make_evaluator()})
         shapes = model_shapes(self.workloads)
-        self.model_observations = {name: np.log1p([shape[field] for field in MODEL_FIELDS])
+        self.model_observations = {name: ([MODEL_VARIANTS.index(name)] if model_heads else
+                                        np.log1p([shape[field] for field in MODEL_FIELDS]))
                                    for name, shape in shapes.items()}
         for workload in self.workloads:
             if self.model_conditioned and workload["prefill_len"] + workload["decode_len"] > shapes[workload["model_variant"]]["max_position_embeddings"]:
@@ -53,7 +55,8 @@ class PlacementEnv(gym.Env):
         self.action_space = spaces.MultiBinary(9) if self.segment_actions else spaces.Discrete(2)
         # 3 个设备绝对 timeline / C，2 维阶段 one-hot，decode 进度，9 维当前算子。
         base_dimensions = {"A": 15, "B": 23, "C": 6, "D": 15}[variant]
-        dimensions = base_dimensions + 2 * self.workload_features + int(self.known_decode) + len(MODEL_FIELDS) * self.model_conditioned
+        model_dimensions = 1 if model_heads else len(MODEL_FIELDS)
+        dimensions = base_dimensions + 2 * self.workload_features + int(self.known_decode) + model_dimensions * self.model_conditioned
         low = np.zeros(dimensions, dtype=np.float32)
         high = np.ones(dimensions, dtype=np.float32)
         high[:1 if self.enhanced else 3] = np.inf
@@ -61,6 +64,8 @@ class PlacementEnv(gym.Env):
             low[15:base_dimensions] = -1
         if self.workload_features:
             high[base_dimensions:] = np.inf
+        if model_heads:
+            high[-1] = len(MODEL_VARIANTS) - 1
         self.observation_space = spaces.Box(
             low=low, high=high, dtype=np.float32)
 
@@ -99,7 +104,9 @@ class PlacementEnv(gym.Env):
                 obs.extend(self.choices.get(op, -1) for op in OPERATORS[:8])
         else:
             obs = np.zeros(6 if self.segment_actions else 15, dtype=np.float32)
-            obs[:3] = [self.snapshot.scheduler.avail[d] / self.normalization_s
+            # 多头实验的时间线使用 PD 分母；全 NPU 分母继续用于 speedup 报告。
+            timeline_scale = self.reward_normalization_s if self.model_heads else self.normalization_s
+            obs[:3] = [self.snapshot.scheduler.avail[d] / timeline_scale
                        for d in self.evaluator.compiler.devices]
             obs[3 + int(self.segment > 0)] = 1.0
             obs[5] = self.decode_completed / self.decode_length
