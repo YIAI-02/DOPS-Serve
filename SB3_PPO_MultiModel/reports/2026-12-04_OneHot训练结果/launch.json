@@ -12,12 +12,9 @@
   },
   "baselines": {
     "job_id": 17763771,
-    "observed_state": "RUNNING"
+    "observed_state": "COMPLETED"
   },
   "training": {
-    "array_job_id": 17763772,
-    "array": "0-11%6",
-    "dependency": "afterok:17763771",
     "cpus_per_task": 64,
     "time_limit": "5-00:00:00",
     "timesteps_per_task": 1002240,
@@ -26,98 +23,159 @@
     "reward_baseline": "pd",
     "timeline_baseline": "pd",
     "model_encoding": "one_hot",
-    "primary_stage": "final"
+    "primary_stage": "final",
+    "submission_mode": "individual sbatch; already running A/B retained from original array",
+    "legacy_array_job_id": 17763772,
+    "array_concurrency_cap_for_new_jobs": null
   },
   "report": {
-    "job_id": 17763773,
-    "dependency": "afterok:17763772",
+    "job_id": 17768024,
+    "dependency_job_ids": [
+      17764361,
+      17764613,
+      17764615,
+      17764625,
+      17764633,
+      17764636,
+      17768018,
+      17768019,
+      17768020,
+      17768021,
+      17768022,
+      17768023
+    ],
     "observed_state": "PENDING"
   },
   "generalization_submitted": false,
   "runs": [
     {
-      "job_id": "17763772_0",
+      "job_id": "17764361",
       "variant": "A",
       "seed": 0,
-      "observed_state": "PENDING",
-      "path": "A/seed0"
+      "observed_state": "RUNNING",
+      "path": "A/seed0",
+      "legacy_array_task_id": "17763772_0",
+      "submission_mode": "existing array task",
+      "reason": null
     },
     {
-      "job_id": "17763772_1",
+      "job_id": "17764613",
       "variant": "A",
       "seed": 1,
-      "observed_state": "PENDING",
-      "path": "A/seed1"
+      "observed_state": "RUNNING",
+      "path": "A/seed1",
+      "legacy_array_task_id": "17763772_1",
+      "submission_mode": "existing array task",
+      "reason": null
     },
     {
-      "job_id": "17763772_2",
+      "job_id": "17764615",
       "variant": "A",
       "seed": 2,
-      "observed_state": "PENDING",
-      "path": "A/seed2"
+      "observed_state": "RUNNING",
+      "path": "A/seed2",
+      "legacy_array_task_id": "17763772_2",
+      "submission_mode": "existing array task",
+      "reason": null
     },
     {
-      "job_id": "17763772_3",
+      "job_id": "17764625",
       "variant": "B",
       "seed": 0,
-      "observed_state": "PENDING",
-      "path": "B/seed0"
+      "observed_state": "RUNNING",
+      "path": "B/seed0",
+      "legacy_array_task_id": "17763772_3",
+      "submission_mode": "existing array task",
+      "reason": null
     },
     {
-      "job_id": "17763772_4",
+      "job_id": "17764633",
       "variant": "B",
       "seed": 1,
-      "observed_state": "PENDING",
-      "path": "B/seed1"
+      "observed_state": "RUNNING",
+      "path": "B/seed1",
+      "legacy_array_task_id": "17763772_4",
+      "submission_mode": "existing array task",
+      "reason": null
     },
     {
-      "job_id": "17763772_5",
+      "job_id": "17764636",
       "variant": "B",
       "seed": 2,
-      "observed_state": "PENDING",
-      "path": "B/seed2"
+      "observed_state": "RUNNING",
+      "path": "B/seed2",
+      "legacy_array_task_id": "17763772_5",
+      "submission_mode": "existing array task",
+      "reason": null
     },
     {
-      "job_id": "17763772_6",
+      "job_id": "17768018",
       "variant": "C",
       "seed": 0,
       "observed_state": "PENDING",
-      "path": "C/seed0"
+      "path": "C/seed0",
+      "submission_mode": "independent job",
+      "reason": "Priority"
     },
     {
-      "job_id": "17763772_7",
+      "job_id": "17768019",
       "variant": "C",
       "seed": 1,
       "observed_state": "PENDING",
-      "path": "C/seed1"
+      "path": "C/seed1",
+      "submission_mode": "independent job",
+      "reason": "Priority"
     },
     {
-      "job_id": "17763772_8",
+      "job_id": "17768020",
       "variant": "C",
       "seed": 2,
       "observed_state": "PENDING",
-      "path": "C/seed2"
+      "path": "C/seed2",
+      "submission_mode": "independent job",
+      "reason": "Priority"
     },
     {
-      "job_id": "17763772_9",
+      "job_id": "17768021",
       "variant": "D",
       "seed": 0,
       "observed_state": "PENDING",
-      "path": "D/seed0"
+      "path": "D/seed0",
+      "submission_mode": "independent job",
+      "reason": "Priority"
     },
     {
-      "job_id": "17763772_10",
+      "job_id": "17768022",
       "variant": "D",
       "seed": 1,
       "observed_state": "PENDING",
-      "path": "D/seed1"
+      "path": "D/seed1",
+      "submission_mode": "independent job",
+      "reason": "Priority"
     },
     {
-      "job_id": "17763772_11",
+      "job_id": "17768023",
       "variant": "D",
       "seed": 2,
       "observed_state": "PENDING",
-      "path": "D/seed2"
+      "path": "D/seed2",
+      "submission_mode": "independent job",
+      "reason": "Priority"
     }
-  ]
+  ],
+  "updated_at": "2026-12-05T06:41:03+08:00",
+  "cancelled_for_migration": [
+    "17763772_6",
+    "17763772_7",
+    "17763772_8",
+    "17763772_9",
+    "17763772_10",
+    "17763772_11",
+    "17763773"
+  ],
+  "monitoring": {
+    "automation_id": "wm2-one-hot",
+    "interval_hours": 4,
+    "status": "ACTIVE"
+  }
 }

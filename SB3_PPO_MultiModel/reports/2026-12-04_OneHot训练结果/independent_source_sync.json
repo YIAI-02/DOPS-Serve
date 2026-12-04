@@ -1,0 +1,26 @@
+{
+  "method": "byte-for-byte readback through wm2-data",
+  "all_equal": true,
+  "files": [
+    {
+      "path": "slurm/multimodel_hpc.sh",
+      "bytes": 3917,
+      "equal": true
+    },
+    {
+      "path": "slurm/submit_multimodel_hpc.sh",
+      "bytes": 2361,
+      "equal": true
+    },
+    {
+      "path": "README.md",
+      "bytes": 25190,
+      "equal": true
+    },
+    {
+      "path": "runs/qwen_three_models_onehot_pd_20261204_64cpu/submission_hpc.csv",
+      "bytes": 202,
+      "equal": true
+    }
+  ]
+}

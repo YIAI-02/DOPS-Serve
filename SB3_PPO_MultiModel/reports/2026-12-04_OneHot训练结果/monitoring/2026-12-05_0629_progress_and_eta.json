@@ -1,0 +1,182 @@
+{
+  "observed_at": "2026-12-05T06:29:34+08:00",
+  "ab": [
+    {
+      "run": "A/seed0",
+      "steps": 241920,
+      "budget": 1002240,
+      "fraction": 0.2413793103448276,
+      "training_wall_h": 6.041666666666667,
+      "mean_steps_s": 11.122758620689655,
+      "recent_steps_s": 11.719768786127167,
+      "recent_window_steps": 101376,
+      "recent_window_h": 2.4027777777777777,
+      "remaining_training_h": 18.020833333333332,
+      "latest_logged_metrics": {
+        "train/loss": -0.12314360588788986,
+        "train/value_loss": 0.0008106545404492257,
+        "train/explained_variance": 0.9768860340118408,
+        "train/approx_kl": 0.008611759,
+        "train/clip_fraction": 0.09500868055555556,
+        "eval/normalized_latency": 1.03552832209696
+      }
+    },
+    {
+      "run": "A/seed1",
+      "steps": 241920,
+      "budget": 1002240,
+      "fraction": 0.2413793103448276,
+      "training_wall_h": 6.021388888888889,
+      "mean_steps_s": 11.160215897033723,
+      "recent_steps_s": 11.62435500515996,
+      "recent_window_steps": 101376,
+      "recent_window_h": 2.4225,
+      "remaining_training_h": 18.16875,
+      "latest_logged_metrics": {
+        "train/loss": -0.09517095237970352,
+        "train/value_loss": 0.008005884755402804,
+        "train/explained_variance": 0.9044984579086304,
+        "train/approx_kl": 0.0062784357,
+        "train/clip_fraction": 0.0685763888888889,
+        "eval/normalized_latency": 1.0438323829495733
+      }
+    },
+    {
+      "run": "A/seed2",
+      "steps": 239616,
+      "budget": 1002240,
+      "fraction": 0.23908045977011494,
+      "training_wall_h": 5.9725,
+      "mean_steps_s": 11.144411887819171,
+      "recent_steps_s": 11.595104655152694,
+      "recent_window_steps": 101376,
+      "recent_window_h": 2.428611111111111,
+      "remaining_training_h": 18.26977904040404,
+      "latest_logged_metrics": {
+        "train/loss": -0.09988336265087128,
+        "train/value_loss": 0.03615265021152381,
+        "train/explained_variance": 0.7307486534118652,
+        "train/approx_kl": 0.0057013286,
+        "train/clip_fraction": 0.05703125,
+        "eval/normalized_latency": 1.1099748391271382
+      }
+    },
+    {
+      "run": "B/seed0",
+      "steps": 237312,
+      "budget": 1002240,
+      "fraction": 0.2367816091954023,
+      "training_wall_h": 5.839166666666666,
+      "mean_steps_s": 11.289282146425004,
+      "recent_steps_s": 11.782426778242678,
+      "recent_window_steps": 101376,
+      "recent_window_h": 2.39,
+      "remaining_training_h": 18.03363636363636,
+      "latest_logged_metrics": {
+        "train/loss": -0.12942367792129517,
+        "train/value_loss": 0.026598493022740716,
+        "train/explained_variance": 0.18409377336502075,
+        "train/approx_kl": 0.006466151,
+        "train/clip_fraction": 0.05828993055555556,
+        "eval/normalized_latency": 1.1372739108372105
+      }
+    },
+    {
+      "run": "B/seed1",
+      "steps": 232704,
+      "budget": 1002240,
+      "fraction": 0.23218390804597702,
+      "training_wall_h": 5.7908333333333335,
+      "mean_steps_s": 11.16246942006044,
+      "recent_steps_s": 10.112319201995012,
+      "recent_window_steps": 101376,
+      "recent_window_h": 2.7847222222222223,
+      "remaining_training_h": 21.138573232323232,
+      "latest_logged_metrics": {
+        "train/loss": -0.15116970241069794,
+        "train/value_loss": 0.006627938215711361,
+        "train/explained_variance": 0.8929300308227539,
+        "train/approx_kl": 0.0073923245,
+        "train/clip_fraction": 0.07005208333333333,
+        "eval/normalized_latency": 1.1362609022945644
+      }
+    },
+    {
+      "run": "B/seed2",
+      "steps": 230400,
+      "budget": 1002240,
+      "fraction": 0.22988505747126436,
+      "training_wall_h": 5.775277777777778,
+      "mean_steps_s": 11.081718051079795,
+      "recent_steps_s": 10.058140688560373,
+      "recent_window_steps": 101376,
+      "recent_window_h": 2.799722222222222,
+      "remaining_training_h": 21.31606691919192,
+      "latest_logged_metrics": {
+        "train/loss": -0.13320471346378326,
+        "train/value_loss": 0.014393276086775587,
+        "train/explained_variance": 0.8844194412231445,
+        "train/approx_kl": 0.006346138,
+        "train/clip_fraction": 0.06072048611111111,
+        "eval/normalized_latency": 1.0349324723149484
+      }
+    }
+  ],
+  "historical_cd": [
+    {
+      "variant": "C",
+      "seed": 0,
+      "summary_source": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu/C/seed0_recovery_20261127/summary.json",
+      "n_envs": 64,
+      "actual_timesteps": 1002240,
+      "training_wall_s": 697202.2400693188,
+      "training_days": 8.069470371172672
+    },
+    {
+      "variant": "C",
+      "seed": 1,
+      "summary_source": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu/C/seed1/summary.json",
+      "n_envs": 64,
+      "actual_timesteps": 1002240,
+      "training_wall_s": 696289.1642495252,
+      "training_days": 8.058902363999135
+    },
+    {
+      "variant": "C",
+      "seed": 2,
+      "summary_source": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu/C/seed2/summary.json",
+      "n_envs": 64,
+      "actual_timesteps": 1002240,
+      "training_wall_s": 700644.377769826,
+      "training_days": 8.109309927891504
+    },
+    {
+      "variant": "D",
+      "seed": 0,
+      "summary_source": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu/D/seed0/summary.json",
+      "n_envs": 64,
+      "actual_timesteps": 1002240,
+      "training_wall_s": 706276.396101261,
+      "training_days": 8.174495325246077
+    },
+    {
+      "variant": "D",
+      "seed": 1,
+      "summary_source": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu/D/seed1/summary.json",
+      "n_envs": 64,
+      "actual_timesteps": 1002240,
+      "training_wall_s": 702607.4203995133,
+      "training_days": 8.132030328698072
+    },
+    {
+      "variant": "D",
+      "seed": 2,
+      "summary_source": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu/D/seed2/summary.json",
+      "n_envs": 64,
+      "actual_timesteps": 1002240,
+      "training_wall_s": 705153.4452952638,
+      "training_days": 8.161498209435923
+    }
+  ],
+  "limits": "Recent speed includes periodic evaluation in SB3 elapsed time; add final evaluation and verification. C/D reference used old shape encoding and all-NPU reward; new PD one-hot speed is not measured yet. Queue/start predictions can change."
+}

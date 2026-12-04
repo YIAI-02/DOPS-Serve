@@ -1,0 +1,20 @@
+{
+  "checks": [
+    {
+      "case": "fresh",
+      "new_training_jobs": 12,
+      "report_dependencies": 12,
+      "no_array": true,
+      "no_duplicates_on_repeat": true
+    },
+    {
+      "case": "preserve_running_ab",
+      "new_training_jobs": 6,
+      "report_dependencies": 12,
+      "no_array": true,
+      "no_duplicates_on_repeat": true
+    }
+  ],
+  "independent_runner_and_job_id_requeue": "passed",
+  "scope": "local mocked Slurm CLI; PPO code unchanged"
+}

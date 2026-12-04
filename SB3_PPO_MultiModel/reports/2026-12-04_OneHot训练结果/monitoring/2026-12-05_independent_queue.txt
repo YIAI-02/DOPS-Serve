@@ -1,0 +1,50 @@
+2026-12-05T06:43:53+08:00
+                 JOBID                      NAME        STATE          TIME    CPUS             NODELIST(REASON)
+              17768019      onehot-train_C_seed1      PENDING          0:00      64                   (Priority)
+              17768018      onehot-train_C_seed0      PENDING          0:00      64                   (Priority)
+              17768021      onehot-train_D_seed0      PENDING          0:00      64                   (Priority)
+              17768022      onehot-train_D_seed1      PENDING          0:00      64                   (Priority)
+              17768020      onehot-train_C_seed2      PENDING          0:00      64                   (Priority)
+              17768023      onehot-train_D_seed2      PENDING          0:00      64                   (Priority)
+              17768024             onehot-report      PENDING          0:00       1                 (Dependency)
+            17763772_5              onehot-train      RUNNING       6:26:50      64                     l02c10n3
+            17763772_4              onehot-train      RUNNING       6:27:29      64                     l05c33n1
+            17763772_3              onehot-train      RUNNING       6:30:19      64                     l11c60n4
+            17763772_2              onehot-train      RUNNING       6:35:27      64                     l03c19n3
+            17763772_1              onehot-train      RUNNING       6:36:56      64                     l04c29n1
+            17763772_0              onehot-train      RUNNING       6:38:25      64                     l05c36n3
+             JOBID                      NAME        STATE             START_TIME             NODELIST(REASON)
+          17768023      onehot-train_D_seed2      PENDING    2026-12-07T03:21:22                   (Priority)
+          17768020      onehot-train_C_seed2      PENDING    2026-12-07T10:51:00                   (Priority)
+          17768022      onehot-train_D_seed1      PENDING    2026-12-07T11:55:05                   (Priority)
+          17768018      onehot-train_C_seed0      PENDING    2026-12-07T12:37:33                   (Priority)
+          17768021      onehot-train_D_seed0      PENDING    2026-12-07T12:37:33                   (Priority)
+          17768019      onehot-train_C_seed1      PENDING    2026-12-07T12:48:06                   (Priority)
+JobId=17768024 JobName=onehot-report
+   UserId=2501111916(70856) GroupId=2501111916(72180) MCS_label=N/A
+   Priority=1000462 Nice=0 Account=hpc2006191081 QOS=high
+   JobState=PENDING Reason=Dependency Dependency=afterok:17764361(unfulfilled),afterok:17764613(unfulfilled),afterok:17764615(unfulfilled),afterok:17764625(unfulfilled),afterok:17764633(unfulfilled),afterok:17764636(unfulfilled),afterok:17768018(unfulfilled),afterok:17768019(unfulfilled),afterok:17768020(unfulfilled),afterok:17768021(unfulfilled),afterok:17768022(unfulfilled),afterok:17768023(unfulfilled)
+   Requeue=1 Restarts=0 BatchFlag=1 Reboot=0 ExitCode=0:0
+   RunTime=00:00:00 TimeLimit=02:00:00 TimeMin=N/A
+   SubmitTime=2026-12-05T06:40:17 EligibleTime=Unknown
+   AccrueTime=Unknown
+   StartTime=Unknown EndTime=Unknown Deadline=N/A
+   SuspendTime=None SecsPreSuspend=0 LastSchedEval=2026-12-05T06:40:17 Scheduler=Main
+   Partition=C064M0256G AllocNode:Sid=wm2-login07:3522104
+   ReqNodeList=(null) ExcNodeList=(null)
+   NodeList=
+   NumNodes=1-1 NumCPUs=1 NumTasks=1 CPUs/Task=1 ReqB:S:C:T=0:0:*:1
+   ReqTRES=cpu=1,mem=4000M,node=1,billing=1
+   AllocTRES=(null)
+   Socks/Node=* NtasksPerN:B:S:C=0:0:*:* CoreSpec=*
+   MinCPUsNode=1 MinMemoryCPU=4000M MinTmpDiskNode=0
+   Features=(null) DelayBoot=00:00:00
+   OverSubscribe=NO Exclusive=NO Contiguous=0 Licenses=(null) LicensesAlloc=(null) Network=(null)
+   Command=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/slurm/multimodel_hpc.sh
+   SubmitLine=sbatch --parsable -A hpc2006191081 -q high -p C064M0256G -N1 -n1 --open-mode=append -c1 -t02:00:00 --dependency=afterok:17764361:17764613:17764615:17764625:17764633:17764636:17768018:17768019:17768020:17768021:17768022:17768023 -J onehot-report -o runs/qwen_three_models_onehot_pd_20261204_64cpu/logs/report_%j.out slurm/multimodel_hpc.sh report runs/qwen_three_models_onehot_pd_20261204_64cpu
+   WorkDir=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot
+   StdErr=
+   StdIn=/dev/null
+   StdOut=/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot/runs/qwen_three_models_onehot_pd_20261204_64cpu/logs/report_17768024.out
+   TresPerTask=cpu=1
+

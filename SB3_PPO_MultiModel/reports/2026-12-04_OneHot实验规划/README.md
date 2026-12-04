@@ -37,10 +37,10 @@
 - [env.py](../../dops_sb3/env.py)、[train.py](../../dops_sb3/train.py)：one-hot、A/C 输入 PD、四组奖励 PD及对应元数据。不能将所有 normalization_s 直接替换，否则会误改全 NPU speedup。
 - [multimodel_report.py](../../dops_sb3/multimodel_report.py)：修正硬编码的模型编码元数据；本轮不用其依赖 Bifocal 的全套报告流程。
 - [mixed_results.py](../../dops_sb3/mixed_results.py)、[plot.py](../../dops_sb3/plot.py)：复用训练内汇总，修正“全 NPU”文字口径，补逐 LLM 及收敛诊断。
-- [submit_multimodel_hpc.sh](../../slurm/submit_multimodel_hpc.sh)：验收成功后提交固定基线、数组 0–11 和训练内报告；底层 [multimodel_hpc.sh](../../slurm/multimodel_hpc.sh) 对四组显式传 pd，不提交 Bifocal 或 arrival。数组最多并发 6 项，每项 64 CPU、时限 5 天，训练步数保持原预算。
+- [submit_multimodel_hpc.sh](../../slurm/submit_multimodel_hpc.sh)：验收成功后提交固定基线、12 个独立训练作业和训练内报告；底层 [multimodel_hpc.sh](../../slurm/multimodel_hpc.sh) 对四组显式传 pd，不提交 Bifocal 或 arrival。2026-12-05 按用户要求改为每份独立 `sbatch`，不设置数组并发上限；每项 64 CPU、时限 5 天，训练步数保持原预算。
 - 最小验收覆盖三模型固定编码、四组观测维度、PD 时间线/奖励、全 NPU speedup 口径、保存重载和短训练；沿用现有测试入口。
 
-执行顺序：本地修改 → 建立 wm2 login/data 持久 SSH 连接 → 经 data 上传独立源码目录并逐文件核对 → login 提交计算节点 PPO 预检 → 432 工况固定基线 → 数组 0–11 训练 → 训练内报告。
+执行顺序：本地修改 → 建立 wm2 login/data 持久 SSH 连接 → 经 data 上传独立源码目录并逐文件核对 → login 提交计算节点 PPO 预检 → 432 工况固定基线 → 12 份独立训练 → 训练内报告。
 
 本轮不调用 `post_training_generalization.py --launch`、arrival 提交入口或依赖 Bifocal 的 report 阶段。现有 preflight 含 Bifocal 短回放，实现时采用仅覆盖本次 PPO 改动的预检。训练内报告复用 `python -m dops_sb3.plot <实验根目录> --compare`。
 

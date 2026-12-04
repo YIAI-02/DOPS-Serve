@@ -17,7 +17,7 @@
 bash slurm/submit_multimodel_hpc.sh <新实验目录> <预检作业号>
 ```
 
-该入口先生成 432 工况固定基线，成功后启动数组 `0–11%6`，每任务 64 CPU、时限 5 天，沿用 wm2 原资源设置。全部任务成功后运行训练内汇总；不会启动 arrival。也可在计算节点手动运行 `python -m dops_sb3.plot <实验目录> --compare`。方案与实施记录见 [one-hot 规划](reports/2026-12-04_OneHot实验规划/README.md) 和 [本轮提交记录](reports/2026-12-04_OneHot训练结果/README.md)。
+该入口先生成或复用 432 工况固定基线，再对 ABCD × seed 0/1/2 分别执行 `sbatch`；每任务 64 CPU、时限 5 天，不设置数组并发上限，实际并发由 wm2 资源与配额决定。策略组和 seed 由 `PPO_VARIANT`、`PPO_SEED` 显式传入，逐份作业号保存在 `submission_hpc.csv`，重复执行会复用已记录任务。全部 12 个作业成功后运行训练内汇总；不会启动 arrival。也可在计算节点手动运行 `python -m dops_sb3.plot <实验目录> --compare`。方案与实施记录见 [one-hot 规划](reports/2026-12-04_OneHot实验规划/README.md) 和 [本轮提交记录](reports/2026-12-04_OneHot训练结果/README.md)。
 
 本目录独立于现有 `../SB3_PPO/`。旧目录中的代码、checkpoint、训练日志和报告原地保留；新代码和新结果全部写在 `SB3_PPO_MultiModel/`，不能把本目录同步到旧 HPC 工作目录。
 

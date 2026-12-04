@@ -31,28 +31,34 @@ case "$stage" in
         "${python_cmd[@]}" -u -m dops_sb3.fixed_baselines configs/multimodel432.json "$root/baselines.json" --workers "$workers"
         ;;
     train|recover)
-        index=${SLURM_ARRAY_TASK_ID:?}
-        groups=(A B C D)
-        variant=${groups[index / 3]}
-        seed=$((index % 3))
+        # 已启动的旧数组仍可继续；新提交使用显式模型组和 seed 的独立作业。
+        if [[ -n "${SLURM_ARRAY_TASK_ID:-}" ]]; then
+            index=$SLURM_ARRAY_TASK_ID
+            groups=(A B C D)
+            variant=${groups[index / 3]}
+            seed=$((index % 3))
+        else
+            variant=${PPO_VARIANT:?}
+            seed=${PPO_SEED:?}
+        fi
         out=${3:-$root/$variant/seed$seed}
         recovery_args=()
         if [[ "$stage" == recover ]]; then
             recovery_args=(--recover-checkpoint "${4:?source checkpoint}")
             "${python_cmd[@]}" -m pytest tests/test_checkpoint_recovery.py tests/test_post_training_generalization.py \
-                -q --junitxml="$root/recovery_tests_${SLURM_ARRAY_JOB_ID}_$index.xml"
+                -q --junitxml="$root/recovery_tests_${SLURM_JOB_ID}.xml"
         fi
         if [[ -z "${SLURM_JOB_END_TIME:-}" ]]; then
-            end=$(squeue -h -j "${SLURM_ARRAY_JOB_ID}_$index" -o '%e')
+            end=$(squeue -h -j "${SLURM_JOB_ID:?}" -o '%e')
             SLURM_JOB_END_TIME=$(date -d "$end" +%s)
             export SLURM_JOB_END_TIME
         fi
         rc=0
         "${python_cmd[@]}" -u -m dops_sb3.train --variant "$variant" --seed "$seed" --n-envs "$workers" \
             --workloads configs/multimodel432.json --fixed-baselines "$root/baselines.json" \
-            --reward-baseline pd --slurm-resume --out "$out" "${recovery_args[@]}" || rc=$?
+            --reward-baseline pd --slurm-resume --out "$out" ${recovery_args[@]+"${recovery_args[@]}"} || rc=$?
         if [[ $rc == 75 ]]; then
-            scontrol requeue "${SLURM_ARRAY_JOB_ID}_$index"
+            scontrol requeue "${SLURM_JOB_ID:?}"
             exit 0
         fi
         if [[ $rc != 0 ]]; then exit "$rc"; fi
