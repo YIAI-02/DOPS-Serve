@@ -1,6 +1,6 @@
-# One-hot 多模型实验方案（讨论稿）
+# One-hot 多模型实验方案（待整体确认）
 
-日期：2026-12-04。状态：核心训练合同已确定，正在确认结果选用与服务指标口径；尚未修改训练代码或提交作业。
+日期：2026-12-04。状态：训练参数和结果选用已逐项确定，待整体确认后实施；尚未修改训练代码或提交作业。
 
 ## 已确定的实验合同
 
@@ -14,6 +14,7 @@
 | 预算 | 每份 1,002,240 环境步，seed 0/1/2，从头训练 |
 | 数量 | one-hot 共 12 份，总计 12,026,880 环境步 |
 | 停止与加训 | 先完成原预算，查看性能和 loss 收敛后再决定是否加训，不自动追加 |
+| 主结果 | 固定预算的 Final；报告 seed 0/1/2 各自结果、均值和标准差；Best 作为辅助 |
 | 本轮边界 | 只训练与训练内评估；不启动到达场景评估、泛化或正式 Bifocal 搜索 |
 
 ## 分支与基线
@@ -23,7 +24,7 @@
 - 两条实验应采用同一基线、PD 时间尺度、工况、预算和评估协议。
 - 后端为解析模拟。旧 log1p 结果作为历史参考；本轮还调整 A/C 输入尺度及 C/D 奖励，不能把相对旧结果的变化全部归因于编码。
 
-## One-hot 最小改动建议
+## 最小修改范围
 
 - 固定顺序：1.8b=[1,0,0]，7b=[0,1,0]，14b=[0,0,1]。用三维 ID 替换五维结构 log1p，A/B/C/D 总输入变为 21/29/12/21。
 - 保留负载、KV 及其原有 log1p，actor/critic 各两层 64 单元，动作和其他 PPO 设置沿用基线。
@@ -49,13 +50,19 @@
 - value_loss、explained_variance；policy_gradient_loss、entropy_loss、approx_kl、clip_fraction；总 loss、学习率和更新次数作为辅助。
 - 保留原始曲线，以环境步数和优化进度标注。总 train/loss 是最后一个 minibatch 的组合值，不能单独判断收敛；结合性能平台、价值估计与策略更新稳定性分析。
 - 同样环境步数下 C/D 完成的推理批次约为 A/B 的九倍；记录实际批次和请求数。A/B 与 C/D 的原始 loss 不直接排名。
-- 到达与排队相关的 TTFT/TPOT 本轮不报告；432 工况的服务侧指标见下方待确认项。
+- 主表按 A/B/C/D 分别展示三个 seed 的 Final，各 seed 先计算训练工况指标，再汇总均值和标准差；同时列出逐 LLM 结果。Best 作为辅助，不以最优 seed 替代主结果。
+- 用户再次明确本轮不需要泛化实验。本轮范围收敛为 432 训练工况的性能与收敛报告，暂不新增 TTFT/TPOT 采集；到达场景与相关指标留待后续单独安排。
 
 指标口径参考：[SB3 logger](https://stable-baselines3.readthedocs.io/en/v2.9.2/common/logger.html)、[PPO 源码](https://stable-baselines3.readthedocs.io/en/v2.9.2/_modules/stable_baselines3/ppo/ppo.html)。
 
-## 第三轮待确认
+## 工件与交付路径
 
-1. **checkpoint / seed 选用**：建议以固定预算的 Final 为主，报告每个 seed 及三 seed 均值、标准差；Initial 和 Best 用于解释学习过程，不只挑最好 seed 作为主结论。
-2. **TTFT/TPOT 的本轮口径**：建议在已有 Final 的 432 工况评估中记录 token 时间，报告服务侧 TTFT/TPOT；其 P95 是工况分布分位数，不含请求到达或排队。此项复用现有 record_token_times，不增加模拟推进次数；不启动 arrival 作业。也可按用户选择暂缓此项。
+以下新路径在实施时建立，当前仅有 GitHub 分支中的本方案：
 
-确认上述两项后汇总最终方案，达成共识后再实施。后续训练默认博雅一号，遵守项目 AGENTS 的上传、逐文件内容核对和计算节点执行边界。
+- 本地独立工作区：`/Users/jiaqiyang/Desktop/Daily_2026/02_Projects/DOPSRT/DOPS-Serve-onehot`，检出 `codex/onehot`。
+- 源码范围：工作区内 `SB3_PPO_MultiModel/`；只改上述环境、训练、元数据、报告、测试和必要 Slurm 入口。
+- 博雅独立源码目录：`/ceph/home/bonan01/workspace/DOPSRT_SB3_PPO_OneHot`。
+- 训练工件：独立源码目录内 `runs/qwen_three_models_onehot_pd_20261204_64cpu/`，包含 `A/seed0` 至 `D/seed2` 的配置、Initial/Best/Final、checkpoint 和原生日志。
+- 本地结果报告：工作区内 `SB3_PPO_MultiModel/reports/2026-12-04_OneHot训练结果/`，保留逐 seed、逐模型、逐工况表格及收敛曲线。
+
+整体方案确认后，执行本地实现、必要验收、博雅同步与逐文件内容核对，再提交 12 份训练。仅完成当前预算，依据收敛报告另行决定加训；不串联到达场景或泛化任务。
