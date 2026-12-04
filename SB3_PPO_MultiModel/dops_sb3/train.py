@@ -22,7 +22,7 @@ from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
 from .env import PlacementEnv
-from .execution import (DECODE_LENGTH, EPISODE_STEPS, OPERATORS, ROOT, SEGMENTS,
+from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
                         ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 
 
@@ -276,6 +276,9 @@ def train(args):
         "reward_baseline": reward_baseline,
         "episode_unit": "synchronous batch" if workload_config else "single request",
     }
+    experiment["observation_baseline"] = reward_baseline
+    if workload_config and "model_variant" in workload_config["train"][0]:
+        experiment.update(model_feature_transform="one_hot", model_order=MODEL_VARIANTS)
     if known_decode:
         choices_per_segment = 1 if args.variant in ("C", "D") else len(OPERATORS)
         experiment.update(requested_timesteps=config["total_timesteps"], evaluation_interval_steps=config["eval_freq"],
@@ -317,6 +320,8 @@ def train(args):
                                  checkpoint_episodes=timed_job, reward_normalizations=reward_normalization)
         write_json(out / "normalization.json", {"C_by_workload_s": normalization,
                    "source": "cold all_npu full batch for each workload",
+                   "observation_baseline": reward_baseline,
+                   "observation_C_by_workload_s": reward_normalization,
                    "reward_baseline": reward_baseline, "reward_C_by_workload_s": reward_normalization})
     else:
         if reward_baseline != "all_npu":
@@ -420,6 +425,7 @@ def train(args):
     summary = {
         "variant": args.variant, "seed": args.seed,
         "reward_baseline": reward_baseline,
+        "observation_baseline": reward_baseline,
         "smoke": args.smoke, "requested_timesteps": total_timesteps,
         "actual_timesteps": model.num_timesteps, "n_envs": n_envs, "budget_checkpoint_step": budget_step,
         "rollouts": model.num_timesteps // rollout_size,
@@ -439,6 +445,7 @@ def train(args):
             rows = list(csv.DictReader(line for line in handle if not line.startswith("#")))
         summary["normalization_by_workload_s"] = summary.pop("normalization_s")
         summary["reward_normalization_by_workload_s"] = reward_normalization
+        summary["observation_normalization_by_workload_s"] = reward_normalization
         summary["complete_episodes"] = len(rows)
         summary["unfinished_steps"] = model.num_timesteps - sum(int(row["l"]) for row in rows)
         summary["complete_requests"] = sum(int(row["batch"]) for row in rows)
@@ -476,8 +483,8 @@ def main():
     parser.add_argument("--workloads", type=Path, default=ROOT / "configs/multimodel432.json",
                         help="Model-conditioned workloads; defaults to the agreed 432-case experiment")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
-    parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
-                        help="Reward denominator; observation scaling remains all-NPU")
+    parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="pd",
+                        help="Reward and A/C timeline denominator; all-NPU speedup stays unchanged")
     parser.add_argument("--slurm-resume", action="store_true", help="Continue the vectorized grid run across Slurm walltime limits")
     continuation = parser.add_mutually_exclusive_group()
     continuation.add_argument("--continue-from", type=Path,

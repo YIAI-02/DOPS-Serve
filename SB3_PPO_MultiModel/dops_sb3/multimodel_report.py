@@ -5,7 +5,7 @@ import shutil
 import statistics
 from pathlib import Path
 
-from .execution import MODEL_FIELDS, ensure_new_output, workload_key
+from .execution import MODEL_VARIANTS, ensure_new_output, workload_key
 from .plot import write_csv
 from .train import write_json
 
@@ -80,7 +80,7 @@ def report(root):
         shutil.copy2(winner / name, selected_model / name)
     write_json(selected_model / "selection.json", {
         "variant": summary["variant"], "seed": summary["seed"], "source": str(winner),
-        "model_fields": MODEL_FIELDS, "model_feature_transform": "log1p",
+        "model_order": MODEL_VARIANTS, "model_feature_transform": "one_hot",
         "criterion": f"lowest Final mean T/T_{reward_reference} across the {len(keys)} training cases",
         "normalized_latency": summary["final"]["normalized_latency"],
         "scope": "Three jointly trained model shapes; no unseen-model claim"})

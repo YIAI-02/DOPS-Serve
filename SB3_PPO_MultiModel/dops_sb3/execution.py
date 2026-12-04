@@ -11,6 +11,7 @@ PROMPT_LENGTH = 64
 DECODE_LENGTH = 64
 REFRESH_TOKENS = 4
 MODEL_FIELDS = ("layer_num", "hidden_dim", "intermediate_dim", "q_head_num", "kv_head_num")
+MODEL_VARIANTS = ("1.8b", "7b", "14b")
 
 
 def refresh_stride(decode_length, max_refresh_interval=None):
@@ -47,7 +48,7 @@ def model_shapes(workloads):
 
 def ensure_new_output(path):
     path = Path(path).resolve()
-    single_model = ROOT.with_name(ROOT.name.removesuffix("_MultiModel"))
+    single_model = ROOT.with_name(ROOT.name.removesuffix("_MultiModel").removesuffix("_OneHot"))
     if path.is_relative_to(single_model):
         raise ValueError(f"单模型目录已保留，三模型输出不能写入：{path}")
     return path

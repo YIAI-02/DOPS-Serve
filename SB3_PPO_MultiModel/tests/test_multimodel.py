@@ -7,7 +7,7 @@ import pytest
 from stable_baselines3 import PPO
 
 from dops_sb3.env import PlacementEnv
-from dops_sb3.execution import (MODEL_FIELDS, ROOT, ensure_new_output, full_replay,
+from dops_sb3.execution import (MODEL_VARIANTS, ROOT, ensure_new_output, full_replay,
                                 model_shapes, segment_count, workload_key)
 from dops_sb3.train import evaluate_workloads
 
@@ -42,18 +42,17 @@ def test_formal_experiment_and_candidates():
     assert any(p["h"] == 4 for p in added) and any(p["reuse_window"] == 2048 for p in added)
 
 
-@pytest.mark.parametrize("variant,dimension", [("A", 23), ("B", 31), ("C", 14), ("D", 23)])
+@pytest.mark.parametrize("variant,dimension", [("A", 21), ("B", 29), ("C", 12), ("D", 21)])
 def test_model_switch_full_reward_and_state(model_context, variant, dimension):
     evaluators, normalizations = model_context
     env = PlacementEnv(variant=variant, workloads=WORKLOADS, evaluators=evaluators,
                        normalizations=normalizations, max_refresh_interval=256)
-    shapes = model_shapes(WORKLOADS)
     for index in (1, 2, 0, 1):
         workload = WORKLOADS[index]
         model = workload["model_variant"]
         obs, _ = env.reset(options={"workload": workload})
         assert obs.shape == (dimension,)
-        np.testing.assert_allclose(obs[-5:], np.log1p([shapes[model][f] for f in MODEL_FIELDS]))
+        np.testing.assert_array_equal(obs[-3:], np.eye(3)[MODEL_VARIANTS.index(model)])
         assert env.evaluator.shape.layer_num == (40 if model == "14b" else 28)
         assert env.snapshot.now == 0 and set(env.snapshot.kv_written_tokens.values()) == {0}
         plans = np.random.default_rng(23).integers(0, 2, (env.episode_steps // (1 if env.segment_actions else 9), 9))
@@ -83,7 +82,7 @@ def test_all_npu_normalizes_each_model_independently(model_context):
 
 
 @pytest.mark.parametrize("variant", list("ABCD"))
-def test_pd_reward_preserves_observations_and_sums_to_minus_one(model_context, variant):
+def test_pd_scales_timeline_and_reward_but_preserves_npu_speedup(model_context, variant):
     evaluators, normalizations = model_context
     pd_times = {workload_key(w): full_replay(evaluators[w["model_variant"]],
                 [[0] * 9] + [[1] * 9] * 4, 64, 1, 4, 256).now for w in WORKLOADS}
@@ -99,13 +98,32 @@ def test_pd_reward_preserves_observations_and_sums_to_minus_one(model_context, v
         for action in plans if pd.segment_actions else plans.reshape(-1):
             before, *_ = old.step(action)
             after, reward, done, _, info = pd.step(action)
-            np.testing.assert_array_equal(before, after)
+            if variant in "AC":
+                np.testing.assert_allclose(after[:3], before[:3] * normalizations[workload_key(workload)]
+                                           / pd_times[workload_key(workload)], rtol=1e-6)
+                np.testing.assert_array_equal(before[3:], after[3:])
+            else:
+                np.testing.assert_array_equal(before, after)
             rewards.append(reward)
             operator_rewards.extend(info.get("operator_rewards", []))
         assert done and sum(rewards) == pytest.approx(-1)
         if variant in "AB":
             assert sum(operator_rewards) == pytest.approx(-1)
         assert info["latency_s"] == pd_times[workload_key(workload)]
+        assert info["speedup"] == pytest.approx(normalizations[workload_key(workload)] / info["latency_s"])
+
+
+@pytest.mark.parametrize("variant", list("ABCD"))
+def test_one_hot_is_fixed_for_reordered_and_single_model_workloads(model_context, variant):
+    evaluators, normalizations = model_context
+    for workloads in (WORKLOADS[::-1], [WORKLOADS[2]], [WORKLOADS[1]]):
+        env = PlacementEnv(variant=variant, workloads=workloads, evaluators=evaluators,
+                           normalizations=normalizations, max_refresh_interval=256)
+        for workload in workloads:
+            obs, _ = env.reset(options={"workload": workload})
+            expected = {"1.8b": [1, 0, 0], "7b": [0, 1, 0], "14b": [0, 0, 1]}[workload["model_variant"]]
+            np.testing.assert_array_equal(obs[-3:], expected)
+            np.testing.assert_array_equal(env.observation_space.high[-3:], np.ones(3))
 
 
 def test_pending_episode_resume_restores_model_and_prefix(model_context):
@@ -142,6 +160,15 @@ def test_old_results_are_not_valid_new_outputs(tmp_path):
     with pytest.raises(ValueError, match="单模型目录已保留"):
         ensure_new_output(ROOT.with_name(ROOT.name.removesuffix("_MultiModel")) / "runs/new_multimodel")
     assert ensure_new_output(tmp_path / "new") == tmp_path / "new"
+
+
+def test_onehot_hpc_outputs_preserve_original_single_model_directory(tmp_path, monkeypatch):
+    from dops_sb3 import execution
+    root = tmp_path / "DOPSRT_SB3_PPO_OneHot"
+    monkeypatch.setattr(execution, "ROOT", root)
+    assert ensure_new_output(root / "runs/new") == root / "runs/new"
+    with pytest.raises(ValueError, match="单模型目录已保留"):
+        ensure_new_output(tmp_path / "DOPSRT_SB3_PPO/runs/new")
 
 
 def test_context_limit_is_enforced_for_multimodel_cases():

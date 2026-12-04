@@ -9,7 +9,7 @@ python_cmd=${PYTHON_BIN:-.boya-venv/bin/python}
 stage=${1:?preflight, baselines, train, bifocal, select, report, reference-smoke, reference}
 root=${2:?new experiment directory}
 workers=${SLURM_CPUS_PER_TASK:-1}
-reward_baseline=${3:-all_npu}
+reward_baseline=${3:-pd}
 "$python_cmd" -c 'import sys; from dops_sb3.execution import ensure_new_output; ensure_new_output(sys.argv[1])' "$root"
 
 case "$stage" in
@@ -27,14 +27,15 @@ case "$stage" in
         ;;
     preflight)
         mkdir -p "$root/preflight"
-        "$python_cmd" -m pytest tests/test_multimodel.py tests/test_multimodel_report.py tests/test_multimodel_training.py \
+        "$python_cmd" -m pytest tests/test_multimodel.py tests/test_multimodel_report.py tests/test_multimodel_training.py tests/test_onehot_report.py \
             -q --junitxml="$root/preflight/tests.xml"
-        "$python_cmd" -m dops_sb3.preflight_multimodel "$root/preflight"
+        "$python_cmd" -m dops_sb3.preflight_multimodel "$root/preflight" --skip-bifocal
         for variant in A B C D; do
             "$python_cmd" -u -m dops_sb3.train --smoke --variant "$variant" --seed 0 --n-envs 1 \
-                --workloads configs/multimodel_smoke.json --reward-baseline "$reward_baseline" --out "$root/preflight/$variant"
-            "$python_cmd" -m dops_sb3.verify_run "$root/preflight/$variant"
+                --workloads configs/multimodel_smoke.json --reward-baseline "$reward_baseline" --out "$root/preflight/$variant/seed0"
+            "$python_cmd" -m dops_sb3.verify_run "$root/preflight/$variant/seed0"
         done
+        "$python_cmd" -m dops_sb3.plot "$root/preflight" --compare
         ;;
     baselines)
         "$python_cmd" -u -m dops_sb3.fixed_baselines configs/multimodel432.json "$root/baselines.json" --workers "$workers"
@@ -68,7 +69,7 @@ case "$stage" in
         "$python_cmd" -u -m dops_sb3.bifocal_multimodel select "$root/bifocal" --workers "$workers"
         ;;
     report)
-        "$python_cmd" -m dops_sb3.multimodel_report "$root"
+        "$python_cmd" -m dops_sb3.plot "$root" --compare
         ;;
     *) printf 'Unknown stage: %s\n' "$stage" >&2; exit 2 ;;
 esac

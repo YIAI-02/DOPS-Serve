@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # 显式提交完整三模型实验；短测失败时，afterok 依赖阻止正式阶段启动。
+# 以下为原双集群分工说明，保留历史：
 # 当前分工为博雅 A/B、wm2 C/D；本入口只提交博雅的六份策略。
+# one-hot 实验改为博雅独立提交 ABCD × 三 seed，统一 PD；只串联训练内报告。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=${1:?existing experiment directory}
 baseline=${2:?fixed-baseline job ID}
+reward_baseline=${3:-pd}
 if [[ "$baseline" == reference-smoke || "$baseline" == reference ]]; then
     test -s "$root/bifocal_params.json"
     mkdir -p "$root/logs"
@@ -32,12 +35,13 @@ submit() {
     job=$(awk -F, -v key="$stage" '$1 == key && $2 != "" {print $2}' "$root/submission.csv")
     if [[ -z "$job" ]]; then
         job=$(sbatch "${common[@]}" "$@" -J "qwen3-$stage" -o "$root/logs/${stage}_%A_%a.out" \
-            slurm/multimodel_boya.sh "$stage" "$root") || return $?
+            slurm/multimodel_boya.sh "$stage" "$root" "$reward_baseline") || return $?
         printf '%s,%s\n' "$stage" "$job" >> "$root/submission.csv"
     fi
     printf '%s\n' "$job"
 }
 
-submit train -c64 --mem=80G -t3-00:00:00 --requeue --open-mode=append \
-    --array=0-5%2 --dependency="afterok:$baseline" >/dev/null
+training=$(submit train -c64 --mem=80G -t3-00:00:00 --requeue --open-mode=append \
+    --array=0-11%2 --dependency="afterok:$baseline")
+submit report -c1 --mem=16G -t02:00:00 --dependency="afterok:$training" >/dev/null
 cat "$root/submission.csv"

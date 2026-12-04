@@ -31,6 +31,12 @@ def test_joint_training_updates_and_reloads_all_models(tmp_path, monkeypatch, va
                             slurm_resume=False, continue_from=None, reward_baseline=reward_baseline))
     verify_run(out, workers=2)
     summary = json.loads((out / "summary.json").read_text())
+    experiment = json.loads((out / "experiment.json").read_text())
+    normalization = json.loads((out / "normalization.json").read_text())
+    assert experiment["model_feature_transform"] == "one_hot"
+    assert experiment["model_order"] == ["1.8b", "7b", "14b"]
+    assert experiment["observation_baseline"] == reward_baseline
+    assert normalization["observation_C_by_workload_s"] == normalization["reward_C_by_workload_s"]
     assert summary["actual_timesteps"] == 72
     assert set(summary["final"]["by_model"]) == {"1.8b", "7b", "14b"}
     assert summary["complete_episodes"] > 0
@@ -40,6 +46,7 @@ def test_joint_training_updates_and_reloads_all_models(tmp_path, monkeypatch, va
     for key, result in summary["final"]["workloads"].items():
         assert summary["normalization_by_workload_s"][key] == baseline[key]["all_npu"]["latency_s"]
         assert result["reward"] == pytest.approx(-result["latency_s"] / baseline[key][reward_key]["latency_s"])
+        assert result["speedup"] == pytest.approx(baseline[key]["all_npu"]["latency_s"] / result["latency_s"])
     if reward_baseline == "pd":
         with pytest.raises(ValueError, match="Cannot change reward baseline"):
             trainer.train(Namespace(out=tmp_path / "invalid_continuation", variant=variant,

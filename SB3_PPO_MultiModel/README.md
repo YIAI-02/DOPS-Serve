@@ -1,5 +1,25 @@
 # 三模型共享 PPO：Qwen 1.8B / 7B / 14B
 
+## 2026-12-04：one-hot / PD 实验
+
+本分支 `codex/onehot` 用固定三维模型编码替换五维结构 log1p：`1.8b=[1,0,0]`、`7b=[0,1,0]`、`14b=[0,0,1]`。模型子集或工况顺序变化不改变编码。模型 shape 仍供模拟器使用，负载和 KV 的原有编码保留。
+
+- A/C 的设备时间线和 A/B/C/D 的奖励都除以当前模型、当前工况的冷启动 PD 耗时。全 NPU 基线及 `speedup=T_allNPU/T` 保留。
+- `normalization.json` 中 `C_by_workload_s` 继续记录全 NPU 基准；`observation_C_by_workload_s` 与 `reward_C_by_workload_s` 明确记录输入和奖励的 PD 分母。
+- 保留 432 个训练工况。ABCD × seed 0/1/2，共 12 份，每份 1,002,240 环境步，从头训练；看完收敛情况后再决定加训。
+- 主结果使用全部 seed 的 Final，逐 seed、逐 LLM 及三 seed 均值/样本标准差分别保存在 `final_by_seed.csv`、`final_by_model.csv`；Best 辅助，不自动选择最优 seed 交付。
+- `loss.png` 和汇总诊断图保留原生 policy/value/total loss、explained variance、entropy、KL、clip fraction 和学习率。总 loss 不是逐 episode loss，收敛需结合性能曲线判断。
+- 只运行训练及训练内评估，不串联到达场景、泛化或 Bifocal 搜索。以下旧日期段落保留历史实验语义。
+
+在博雅独立源码目录完成同步核对后，先在计算节点运行 `slurm/multimodel_boya.sh preflight <新实验目录> pd`。通过后提交固定基线，再运行：
+
+```bash
+module load slurm
+bash slurm/submit_multimodel_boya.sh <新实验目录> <固定基线作业号> pd
+```
+
+该入口提交数组 `0–11%2`，每任务 64 CPU，并在全部任务成功后运行训练内汇总；不会启动 arrival。也可手动运行 `python -m dops_sb3.plot <实验目录> --compare`。方案与实施记录见 [one-hot 规划](reports/2026-12-04_OneHot实验规划/README.md)。
+
 本目录独立于现有 `../SB3_PPO/`。旧目录中的代码、checkpoint、训练日志和报告原地保留；新代码和新结果全部写在 `SB3_PPO_MultiModel/`，不能把本目录同步到旧 HPC 工作目录。
 
 本轮只使用 DOPS fast/fast 解析模拟，不运行真实 LLM 生成，不代表 NPU/PIM 真机性能。模型名称沿用项目 shape 文件。
@@ -63,7 +83,7 @@ bash slurm/submit_arrival_generalization_boya.sh <实验目录> <新泛化目录
 | 数量 | 每模型 144 个，共 432 个；共同满足输入长度＋输出长度≤8192 |
 | 采样 | 每次 reset 在 432 项中均匀抽取；每模型 144 项，因此模型等权 |
 | 冷启动 | 每个批次重新建立对应模型的 KV、权重缓存与设备/链路时钟 |
-| 奖励 | `−Δtime / 当前模型当前工况的冷启动全 NPU 耗时` |
+| 奖励 | `−Δtime / 当前模型当前工况的冷启动 PD 耗时` |
 | 决策 | 九类主算子跨全部层共享；段内复用放置，逐真实 token 推进模拟器 |
 | 刷新 | `min(256, ceil(decode_len/16))`；共同网格每批共17段 |
 | 训练 | A/B/C/D 各 seed 0、1、2，从头初始化，共12份共享策略 |
@@ -72,14 +92,14 @@ bash slurm/submit_arrival_generalization_boya.sh <实验目录> <新泛化目录
 | PPO | 64环境×36步；mini-batch64、10 epochs、lr=3e−4、γ=1、GAE λ=.95、entropy=.2；Actor/Critic 各64×64 |
 | 周期评估 | 每66,816环境步一次，共15次；Final在最后一次更新后另外评估 |
 
-四组都追加五维模型输入，顺序为层数、hidden、FFN、Q heads、KV heads，统一取 `log1p`。模型配置随训练工件保存为 `model_shapes.json`。
+四组都追加三维模型 one-hot，顺序固定为 1.8b、7b、14b。模型配置随训练工件保存为 `model_shapes.json`，编码顺序与类型写入 `experiment.json`。
 
 | 组别 | 新输入维度 | 动作 | 每批环境步 |
 | --- | ---: | --- | ---: |
-| A | 23 | Discrete(2)，逐类算子 | 153 |
-| B | 31 | Discrete(2)，逐类算子 | 153 |
-| C | 14 | MultiBinary(9)，整段放置 | 17 |
-| D | 23 | MultiBinary(9)，整段放置 | 17 |
+| A | 21 | Discrete(2)，逐类算子 | 153 |
+| B | 29 | Discrete(2)，逐类算子 | 153 |
+| C | 12 | MultiBinary(9)，整段放置 | 17 |
+| D | 21 | MultiBinary(9)，整段放置 | 17 |
 
 B/D 保留各类权重在 NPU/PIM 的驻留比例。相同环境步数下 C/D 经历的完整推理批次数约为 A/B 的九倍；报告同时列出实际批次数和请求数。保留这一预算差异，不将其表述为等请求量对照。
 

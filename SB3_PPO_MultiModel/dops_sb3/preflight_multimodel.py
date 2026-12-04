@@ -12,7 +12,7 @@ from .execution import ROOT, ensure_new_output, refresh_stride, workload_key
 from .train import write_json
 
 
-def preflight(out):
+def preflight(out, include_bifocal=True):
     out = ensure_new_output(out)
     out.mkdir(parents=True, exist_ok=True)
     workloads = [{"model_variant": model, "prefill_len": 4096, "batch": 16, "decode_len": 4096}
@@ -36,7 +36,7 @@ def preflight(out):
                              "host_wall_s": time.perf_counter() - start})
     candidates = json.loads((ROOT / "configs/bifocal_multimodel64.json").read_text())
     replays = []
-    for model in ("1.8b", "7b", "14b"):
+    for model in (("1.8b", "7b", "14b") if include_bifocal else ()):
         result = run_trial(candidates["h2_g0.5_p64_d512"], 0, save_plans=True, save_profiles=False,
                            model_variant=model, prompt_length=64, batch=1, decode_length=4,
                            refresh_interval=refresh_stride(4, 256),
@@ -52,4 +52,6 @@ def preflight(out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    print(json.dumps(preflight(parser.parse_args().out), ensure_ascii=False, indent=2))
+    parser.add_argument("--skip-bifocal", action="store_true")
+    args = parser.parse_args()
+    print(json.dumps(preflight(args.out, include_bifocal=not args.skip_bifocal), ensure_ascii=False, indent=2))

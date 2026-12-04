@@ -11,6 +11,10 @@ import numpy as np
 
 from .execution import ensure_new_output
 
+DIAGNOSTIC_METRICS = ("train/loss", "train/policy_gradient_loss", "train/value_loss",
+                      "train/explained_variance", "train/entropy_loss", "train/approx_kl",
+                      "train/clip_fraction", "train/learning_rate")
+
 
 def read_csv(path, skip_comments=False):
     with path.open() as f:
@@ -68,8 +72,8 @@ def plot_loss(out):
     figures = out / "figures"
     # PPO total loss 是最后一个 minibatch 的原生日志值；不能解释为逐 episode loss。
     rows = read_csv(out / "progress.csv")
-    fig, axes = plt.subplots(3, 1, figsize=(9, 8), sharex=True)
-    for ax, key in zip(axes, ("train/loss", "train/policy_gradient_loss", "train/value_loss")):
+    fig, axes = plt.subplots(4, 2, figsize=(12, 12), sharex=True)
+    for ax, key in zip(axes.flat, DIAGNOSTIC_METRICS):
         points = [(float(r["train/n_updates"]), float(r[key]))
                   for r in rows if r.get(key) and r.get("train/n_updates")]
         if points:
@@ -77,7 +81,8 @@ def plot_loss(out):
             ax.plot(x, y, "o-", markersize=3)
         ax.set_ylabel(key)
         ax.grid(alpha=0.2)
-    axes[-1].set_xlabel("SB3 train/n_updates (training epochs)")
+    for ax in axes[-1]:
+        ax.set_xlabel("SB3 train/n_updates (training epochs)")
     fig.tight_layout()
     fig.savefig(figures / "loss.png", dpi=160)
     plt.close(fig)
