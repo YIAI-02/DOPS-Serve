@@ -1,0 +1,12 @@
+{
+  "selected": {},
+  "methods": [
+    "pd",
+    "bifocal_original"
+  ],
+  "max_refresh_interval": 256,
+  "reserved_decode_tokens": null,
+  "score_decode_budget": 4096,
+  "reference_only": true,
+  "reference_source": "/ceph/home/bonan01/workspace/DOPSRT_SB3_PPO_MultiModel/runs/qwen_three_models_20261123_64cpu_arrival_generalization"
+}

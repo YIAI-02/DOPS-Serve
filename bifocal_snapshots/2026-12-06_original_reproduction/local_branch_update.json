@@ -1,0 +1,20 @@
+[
+  {
+    "branch": "main",
+    "state": "fast_forwarded_index_and_branch_working_files_preserved",
+    "previous_head_is_ancestor": true,
+    "previous_index_clean": true
+  },
+  {
+    "branch": "codex/onehot",
+    "state": "fast_forwarded_index_and_branch_working_files_preserved",
+    "previous_head_is_ancestor": true,
+    "previous_index_clean": true
+  },
+  {
+    "branch": "codex/multihead-pd",
+    "state": "fast_forwarded_index_and_branch_working_files_preserved",
+    "previous_head_is_ancestor": true,
+    "previous_index_clean": true
+  }
+]

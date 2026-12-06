@@ -1,0 +1,12 @@
+{
+  "complete": true,
+  "workloads": 432,
+  "by_model": {
+    "1.8b": 144,
+    "7b": 144,
+    "14b": 144
+  },
+  "independent_replay_max_error_ms": 0.0,
+  "historical_reproduction_max_error_ms": 0.0,
+  "ppo_comparison": false
+}

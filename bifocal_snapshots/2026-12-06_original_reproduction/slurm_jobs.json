@@ -1,0 +1,101 @@
+[
+  {
+    "JobID": "196996",
+    "JobName": "bifocal-original-smoke",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "00:03:30",
+    "Start": "2026-12-06T12:13:18",
+    "End": "2026-12-06T12:16:48",
+    "AllocCPUS": "1",
+    "Partition": "IAI_SLURM_HGX"
+  },
+  {
+    "JobID": "197004",
+    "JobName": "bifocal-restore-check",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "00:09:02",
+    "Start": "2026-12-06T12:16:48",
+    "End": "2026-12-06T12:25:50",
+    "AllocCPUS": "8",
+    "Partition": "IAI_SLURM_HGX"
+  },
+  {
+    "JobID": "197008",
+    "JobName": "bifocal-original-0",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "00:58:07",
+    "Start": "2026-12-06T12:17:48",
+    "End": "2026-12-06T13:15:55",
+    "AllocCPUS": "52",
+    "Partition": "IAI_SLURM_HGX"
+  },
+  {
+    "JobID": "197009",
+    "JobName": "bifocal-original-1",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "00:55:20",
+    "Start": "2026-12-06T12:17:48",
+    "End": "2026-12-06T13:13:08",
+    "AllocCPUS": "52",
+    "Partition": "IAI_SLURM_HGX"
+  },
+  {
+    "JobID": "197010",
+    "JobName": "bifocal-original-2",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "00:52:15",
+    "Start": "2026-12-06T12:26:18",
+    "End": "2026-12-06T13:18:33",
+    "AllocCPUS": "52",
+    "Partition": "IAI_SLURM_HGX"
+  },
+  {
+    "JobID": "197011",
+    "JobName": "bifocal-original-3",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "01:06:39",
+    "Start": "2026-12-06T12:20:10",
+    "End": "2026-12-06T13:26:49",
+    "AllocCPUS": "52",
+    "Partition": "IAI_SLURM_3090"
+  },
+  {
+    "JobID": "197012",
+    "JobName": "bifocal-original-report",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "00:13:02",
+    "Start": "2026-12-06T13:26:49",
+    "End": "2026-12-06T13:39:51",
+    "AllocCPUS": "1",
+    "Partition": "IAI_SLURM_HGX"
+  },
+  {
+    "JobID": "197055",
+    "JobName": "bifocal-full-backup",
+    "State": "CANCELLED by 1053",
+    "ExitCode": "0:0",
+    "Elapsed": "00:05:36",
+    "Start": "2026-12-06T13:40:19",
+    "End": "2026-12-06T13:45:55",
+    "AllocCPUS": "2",
+    "Partition": "IAI_SLURM_HGX"
+  },
+  {
+    "JobID": "197320",
+    "JobName": "bifocal-full-backup",
+    "State": "COMPLETED",
+    "ExitCode": "0:0",
+    "Elapsed": "00:16:40",
+    "Start": "2026-12-06T13:46:49",
+    "End": "2026-12-06T14:03:29",
+    "AllocCPUS": "2",
+    "Partition": "IAI_SLURM_HGX"
+  }
+]

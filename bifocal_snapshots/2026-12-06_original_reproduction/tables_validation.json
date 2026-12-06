@@ -1,0 +1,23 @@
+{
+  "complete": true,
+  "scenario_rows": 174,
+  "window_rows": 1392,
+  "shape_rows": 10605,
+  "shape_rows_by_model": {
+    "1.8b": 4216,
+    "14b": 3046,
+    "7b": 3343
+  },
+  "all_shape_rows_verified_replay": true,
+  "readable_methods": [
+    "bifocal_original"
+  ],
+  "omitted_comparison_columns": [
+    "pd_service_total_s",
+    "service_reduction_vs_pd",
+    "batch_win_rate_vs_pd"
+  ],
+  "raw_source": "Complete archive: arrival/report/metrics.csv and arrival/report/window_metrics.csv",
+  "scenario_requests": 1024,
+  "scenario_windows": 8
+}

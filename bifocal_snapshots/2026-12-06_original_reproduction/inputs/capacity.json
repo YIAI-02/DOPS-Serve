@@ -1,0 +1,35 @@
+{
+  "definition": "C_ref: reciprocal mean cold PD batch=1 service time on separate calibration requests; not a measured maximum sustainable QPS",
+  "references": {
+    "azure_1.8b": {
+      "requests": 128,
+      "service_s": 18.82063557289984,
+      "capacity_rps": 6.801045560029302
+    },
+    "azure_7b": {
+      "requests": 128,
+      "service_s": 89.38835831819722,
+      "capacity_rps": 1.4319538070534452
+    },
+    "azure_14b": {
+      "requests": 128,
+      "service_s": 148.5099233800867,
+      "capacity_rps": 0.8618952665702014
+    },
+    "burstgpt_1.8b": {
+      "requests": 128,
+      "service_s": 17.26849489152907,
+      "capacity_rps": 7.412342581332287
+    },
+    "burstgpt_7b": {
+      "requests": 128,
+      "service_s": 85.22702351569255,
+      "capacity_rps": 1.5018710582616066
+    },
+    "burstgpt_14b": {
+      "requests": 128,
+      "service_s": 141.1776509546079,
+      "capacity_rps": 0.9066590861548982
+    }
+  }
+}

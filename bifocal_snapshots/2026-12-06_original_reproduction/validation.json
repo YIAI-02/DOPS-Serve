@@ -1,0 +1,11 @@
+{
+  "complete": true,
+  "grid": 432,
+  "arrival_shapes": 10605,
+  "arrival_scenarios": 174,
+  "verified_plans": 11037,
+  "historical_grid_max_error_ms": 0.0,
+  "ppo_comparison": false,
+  "simulation_only": true,
+  "completed_at": "2026-12-06T05:39:50.745516+00:00"
+}

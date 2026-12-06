@@ -1,0 +1,26 @@
+[
+  {
+    "target": "main_single",
+    "remote": "/ceph/home/bonan01/workspace/DOPSRT_SB3_PPO",
+    "preimage_differences": [
+      "README.md"
+    ]
+  },
+  {
+    "target": "main_multi",
+    "remote": "/ceph/home/bonan01/workspace/DOPSRT_SB3_PPO_MultiModel",
+    "preimage_differences": [
+      "README.md"
+    ]
+  },
+  {
+    "target": "onehot",
+    "remote": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_OneHot",
+    "preimage_differences": []
+  },
+  {
+    "target": "multihead",
+    "remote": "/lustre/home/2501111916/workspace/DOPSRT_SB3_PPO_MultiHead",
+    "preimage_differences": []
+  }
+]

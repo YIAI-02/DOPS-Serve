@@ -1,0 +1,49 @@
+{
+  "remote": "/ceph/home/bonan01/workspace/DOPSRT_Bifocal_OneHot_20261206",
+  "smoke": "196996",
+  "profiles": [
+    {
+      "shard": 0,
+      "job_id": "197008",
+      "cpus": 52,
+      "partition": "IAI_SLURM_HGX",
+      "qos": "8gpu-hgx"
+    },
+    {
+      "shard": 1,
+      "job_id": "197009",
+      "cpus": 52,
+      "partition": "IAI_SLURM_HGX",
+      "qos": "8gpu-hgx"
+    },
+    {
+      "shard": 2,
+      "job_id": "197010",
+      "cpus": 52,
+      "partition": "IAI_SLURM_HGX",
+      "qos": "8gpu-hgx"
+    },
+    {
+      "shard": 3,
+      "job_id": "197011",
+      "cpus": 52,
+      "partition": "IAI_SLURM_3090",
+      "qos": "8gpu"
+    }
+  ],
+  "aggregate": "197012",
+  "resource_note": "HGX per-user cpu limit 160; three 52-CPU shards after 8-CPU checks, fourth shard moved while pending to 3090/8gpu.",
+  "packaging": "197320",
+  "packaging_attempts": [
+    {
+      "job_id": "197055",
+      "state": "cancelled_by_us",
+      "reason": "Serial shared-filesystem reads were slow; no experimental calculation changed."
+    },
+    {
+      "job_id": "197320",
+      "io_workers": 16,
+      "read_batch": 32
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "all_byte_identical": true,
+  "files": [
+    "pack_results.py",
+    "pack.sh",
+    "restoration/backup_validation.json",
+    "restoration/source_audit.json",
+    "restoration/source_sync.json",
+    "restoration/restoration_validation.json",
+    "restoration/restoration_hpc_sync.json",
+    "restoration/restoration_publication.json",
+    "restoration/restoration_commits.json",
+    "restoration/local_branch_update.json",
+    "restoration/restoration_test_results.tar.gz"
+  ]
+}

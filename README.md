@@ -1,3 +1,5 @@
+> **Bifocal 原版完整复现（2026-12-06）**：432 固定工况、174 泛化场景全部完成，11,037 份计划通过独立回放；本轮不比较 PPO。固定参数、完整原始工件、源码与复现方法见 [2026-12-06 完整备份](bifocal_snapshots/2026-12-06_original_reproduction/README.md)。main、codex/onehot、codex/multihead-pd 的正式 Bifocal 入口已恢复原版。
+
 > **Bifocal far-focus 备份（2026-12-03）**：本分支保存了 2026-12-02 三模型 432 工况＋174 场景验证使用的完整算法快照。源码入口、固定参数和恢复方法见 [Bifocal 备份说明](bifocal_snapshots/2026-12-02_original_far_focus/README.md)。
 
 # DOPS-Serve：196 工况 PPO 训练与 BurstGPT 泛化

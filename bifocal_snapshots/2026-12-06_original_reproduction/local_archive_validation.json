@@ -1,0 +1,24 @@
+{
+  "complete": true,
+  "archive_entries": 44289,
+  "manifest_entries_match": true,
+  "source_files_byte_equal": 84,
+  "verified_result_records": {
+    "grid": 432,
+    "arrival": 10605
+  },
+  "independent_replay_max_error_ms": 0.0,
+  "historical_grid_max_error_ms": 0.0,
+  "remote_byte_verified_files": 44289,
+  "archive_bytes": 84192796,
+  "parts": [
+    {
+      "file": "complete.tar.xz.part000",
+      "bytes": 47185920
+    },
+    {
+      "file": "complete.tar.xz.part001",
+      "bytes": 37006876
+    }
+  ]
+}

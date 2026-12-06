@@ -1,0 +1,441 @@
+{
+  "backup_vs_onehot": [
+    {
+      "path": "requirements.txt",
+      "status": "same"
+    },
+    {
+      "path": "README.md",
+      "status": "changed"
+    },
+    {
+      "path": "README.single_model_20261123.md",
+      "status": "missing"
+    },
+    {
+      "path": "dops_sb3/training_control.py",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/plot.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/execution.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/env.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/bifocal_multimodel.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/slurm_resume.py",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/arrival_generalization.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/__init__.py",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/preflight_multimodel.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/multimodel_report.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/verify_run.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/mixed_results.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/bifocal_search.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/fixed_baselines.py",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/burstgpt_generalization.py",
+      "status": "changed"
+    },
+    {
+      "path": "dops_sb3/train.py",
+      "status": "changed"
+    },
+    {
+      "path": "slurm/grid196_boya.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/multimodel_boya.sh",
+      "status": "changed"
+    },
+    {
+      "path": "slurm/burstgpt_generalization_hpc.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/submit_arrival_generalization_boya.sh",
+      "status": "changed"
+    },
+    {
+      "path": "slurm/probe.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/download_arrival_data.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/post_training_generalization.py",
+      "status": "same"
+    },
+    {
+      "path": "slurm/grid196_hpc.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/run.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/multimodel_hpc.sh",
+      "status": "changed"
+    },
+    {
+      "path": "slurm/submit_grid196_hpc.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/arrival_generalization_boya.sh",
+      "status": "changed"
+    },
+    {
+      "path": "slurm/run_boya.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/submit_mixed_boya.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/submit_grid196_boya.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/submit_multimodel_hpc.sh",
+      "status": "changed"
+    },
+    {
+      "path": "slurm/download.sh",
+      "status": "same"
+    },
+    {
+      "path": "slurm/submit_multimodel_boya.sh",
+      "status": "changed"
+    },
+    {
+      "path": "tests/test_multimodel_training.py",
+      "status": "changed"
+    },
+    {
+      "path": "tests/test_mixed_workloads.py",
+      "status": "same"
+    },
+    {
+      "path": "tests/test_post_training_generalization.py",
+      "status": "same"
+    },
+    {
+      "path": "tests/test_mixed_decode.py",
+      "status": "same"
+    },
+    {
+      "path": "tests/test_multimodel.py",
+      "status": "changed"
+    },
+    {
+      "path": "tests/test_bifocal_far.py",
+      "status": "changed"
+    },
+    {
+      "path": "tests/test_continue_training.py",
+      "status": "same"
+    },
+    {
+      "path": "tests/test_training_control.py",
+      "status": "same"
+    },
+    {
+      "path": "tests/test_burstgpt_generalization.py",
+      "status": "changed"
+    },
+    {
+      "path": "tests/test_arrival_generalization.py",
+      "status": "changed"
+    },
+    {
+      "path": "tests/test_environment.py",
+      "status": "same"
+    },
+    {
+      "path": "tests/test_multimodel_report.py",
+      "status": "same"
+    },
+    {
+      "path": "configs/grid196_ab_540.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/bifocal_far.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/multimodel432.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/grid196_ab_extended.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/grid196.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/bifocal.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/multimodel_smoke.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/mixed_decode_workloads.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/bifocal_multimodel64.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/ppo.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/mixed_workloads.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/bifocal_search_space.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/arrival_generalization.json",
+      "status": "same"
+    },
+    {
+      "path": "configs/environment.json",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/timing/placement_cost.py",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/timing/__init__.py",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/timing/placement_evaluator.py",
+      "status": "same"
+    },
+    {
+      "path": "dops_sb3/timing/placement_compiler.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/configs/qwen_14b_shape.json",
+      "status": "same"
+    },
+    {
+      "path": "backend/configs/qwen_7b_shape.json",
+      "status": "same"
+    },
+    {
+      "path": "backend/configs/qwen_1.8b_shape.json",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/config.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/optimizations.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/task_graph.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/dtype_utils.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/comm_primitives.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/model_parser.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/plan_label.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/hardware.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/cost_model.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/stats_recorder.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/buffer_manager.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/model_definition.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/mainlib/graph_utils.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/mainlib/__init__.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/mainlib/shared.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/mainlib/cli.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/mainlib/simulator.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/mainlib/kv_policy.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/scheduler/scheduler_heft.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/scheduler/scheduler_bifocal.py",
+      "status": "changed"
+    },
+    {
+      "path": "backend/src/scheduler/__init__.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/scheduler/scheduler_comm.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/scheduler/scheduler_naive.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/scheduler/scheduler_types.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/scheduler/scheduler_base.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/scheduler/scheduler_common.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/__init__.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/shared.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/npu_backends.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/cost_model_npu_ascend_backend.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/cost_model_pim_backend.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/runtime_mixin.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/pim_backends.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/cost_model_npu_llmcompass_backend.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/estimate_mixin.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/costmodel_impl/compute_mixin.py",
+      "status": "same"
+    },
+    {
+      "path": "backend/src/examples/hardware_1npu_2aim.json",
+      "status": "same"
+    }
+  ],
+  "unchanged_core": [
+    "dops_sb3/timing/",
+    "backend/configs/",
+    "configs/environment.json",
+    "configs/multimodel432.json",
+    "backend/src/examples/hardware_1npu_2aim.json"
+  ],
+  "execution_py_changes": "MODEL_VARIANTS constant and output-path guard only; scheduling and timing body unchanged",
+  "onehot_pd_normalization_files_checked": 12
+}

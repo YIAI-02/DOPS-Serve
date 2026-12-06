@@ -1,0 +1,11 @@
+{
+  "files": [
+    "pack_results.py",
+    "pack_results_serial.py",
+    "jobs.json"
+  ],
+  "byte_equal": true,
+  "job": "197320",
+  "io_workers": 16,
+  "read_batch": 32
+}

@@ -1,0 +1,20 @@
+{
+  "checked_on": "2026-12-06",
+  "files": [
+    {
+      "path": "native_bifocal.py",
+      "identical": true,
+      "url": "https://github.com/YIAI-02/DOPS-Serve/blob/backup/bifocal-far-focus-2026-12-03/bifocal_snapshots/2026-12-02_original_far_focus/native_bifocal.py"
+    },
+    {
+      "path": "reference.py",
+      "identical": true,
+      "url": "https://github.com/YIAI-02/DOPS-Serve/blob/backup/bifocal-far-focus-2026-12-03/bifocal_snapshots/2026-12-02_original_far_focus/reference.py"
+    },
+    {
+      "path": "params_by_model.json",
+      "identical": true,
+      "url": "https://github.com/YIAI-02/DOPS-Serve/blob/backup/bifocal-far-focus-2026-12-03/bifocal_snapshots/2026-12-02_original_far_focus/params_by_model.json"
+    }
+  ]
+}

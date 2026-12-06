@@ -1,0 +1,22 @@
+{
+  "published": true,
+  "branches": [
+    {
+      "branch": "main",
+      "checkout": "/private/tmp/dopsrt-bifocal-main-publish",
+      "commit": "366c55ee3d36fd373c7872538296f3d032bde35e"
+    },
+    {
+      "branch": "codex/onehot",
+      "checkout": "/private/tmp/dopsrt-bifocal-onehot-publish",
+      "commit": "37558961a71363730408f0693dbb6c0a54c151df"
+    },
+    {
+      "branch": "codex/multihead-pd",
+      "checkout": "/private/tmp/dopsrt-bifocal-multihead-publish",
+      "commit": "0c96c595069d4e83fa4c16d699fd5a7883e3ada5"
+    }
+  ],
+  "remote_refs_verified": true,
+  "repository_visibility": "public"
+}
