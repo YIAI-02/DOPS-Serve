@@ -222,7 +222,8 @@ def prepare(root, azure, burstgpt, out, config_path, completion):
     root, out = ensure_new_output(root), ensure_new_output(out)
     selection, bifocal = select_models(root, completion)
     config = read_json(config_path)
-    selection["reserved_decode_tokens"] = config["max_decode_len"]
+    selection["reserved_decode_tokens"] = None
+    selection["score_decode_budget"] = 4096
     if set(config["models"]) != {"1.8b", "7b", "14b"}:
         raise ValueError("泛化测试必须覆盖本轮三个模型")
     # 先冻结训练网格选出的 Final，再读取测试源数据，禁止按测试分数重选 seed 或参数。
@@ -244,7 +245,7 @@ def prepare(root, azure, burstgpt, out, config_path, completion):
         write_json(out / f"{dataset}_sample.json", sample_trace(path, dataset, config))
 
 
-def prepare_reference(source, out, params_path, config_path, *, reserved_decode_tokens=4096):
+def prepare_reference(source, out, params_path, config_path, *, reserved_decode_tokens=None):
     """复用冻结的到达清单与 PD 曲线，仅重新计算 Bifocal 参考。"""
     # 旧参考路径复用 PD；公开预算不同会改变 KV 容量，必须重新计算同预算 PD。
     source, out = ensure_new_output(source), ensure_new_output(out)
@@ -254,7 +255,7 @@ def prepare_reference(source, out, params_path, config_path, *, reserved_decode_
     if read_json(source / "environment_config.json") != read_json(ROOT / "configs/environment.json"):
         raise ValueError("参考来源硬件配置不一致")
     shapes = read_json(source / "shapes.json")
-    if reserved_decode_tokens < max(s["workload"]["decode_len"] for s in shapes):
+    if reserved_decode_tokens is not None and reserved_decode_tokens < max(s["workload"]["decode_len"] for s in shapes):
         raise ValueError("公开输出预算不能小于冻结请求的实际输出长度")
     if read_json(source / "model_shapes.json") != model_shapes([s["workload"] for s in shapes]):
         raise ValueError("参考来源模型结构不一致")
@@ -273,12 +274,12 @@ def prepare_reference(source, out, params_path, config_path, *, reserved_decode_
     shutil.copy2(params_path, out / "bifocal_params.json")
     write_json(out / "selection.json", {"selected": {}, "methods": ["pd", "bifocal"],
         "reference_source": str(source), "max_refresh_interval": cap,
-        "reserved_decode_tokens": reserved_decode_tokens,
+        "reserved_decode_tokens": reserved_decode_tokens, "score_decode_budget": 4096,
         "reference_only": True, "params_source": str(params_path.resolve())})
     print(f"Bifocal reference prepared: {len(read_json(out / 'cases.json'))} cases, {len(shapes)} shapes", flush=True)
 
 
-def _init_profile(method, model_path, params, cap, plans, reserved_decode_tokens=4096):
+def _init_profile(method, model_path, params, cap, plans, reserved_decode_tokens=None):
     global _method, _policy, _params, _cap, _plans, _evaluators, _reserved_decode_tokens
     from stable_baselines3 import PPO
     _method, _params, _cap, _plans, _evaluators = method, params, cap, plans, {}
@@ -293,8 +294,8 @@ def _profile(task):
         from .bifocal_search import run_trial, verify_replay
         result = run_trial(_params, 0, save_plans=True, save_profiles=False, model_variant=model,
                            prompt_length=w["prefill_len"], batch=w["batch"], decode_length=w["decode_len"],
-                           refresh_interval=refresh_stride(_reserved_decode_tokens, _cap),
-                           reserved_decode_tokens=_reserved_decode_tokens,
+                           refresh_interval=refresh_stride(w["decode_len"], _cap),
+                           reserved_decode_tokens=_reserved_decode_tokens, score_decode_budget=4096,
                            max_refresh_interval=_cap)
         result["replayed_total_ms"] = verify_replay(result)
         import gzip
@@ -500,7 +501,7 @@ def main():
     for name in ("source", "out", "params"):
         reference.add_argument(name, type=Path)
     reference.add_argument("--config", type=Path, default=ROOT / "configs/arrival_generalization.json")
-    reference.add_argument("--reserved-decode-tokens", type=int, default=4096)
+    reference.add_argument("--reserved-decode-tokens", type=int)
     for stage in ("calibrate", "build", "profile", "report"):
         child = stages.add_parser(stage)
         child.add_argument("out", type=Path)

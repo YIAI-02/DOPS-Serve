@@ -746,7 +746,17 @@ class BifocalScheduler(HEFTScheduler):
         return max(0, int(cap - used))
 
     def _weight_reuse_bias(self, g: TaskGraph, idx: _GraphIndex, nid: str, dev: DeviceSpec, phase: str) -> float:
-        """Per-weight device consistency penalty, independent of far scoring."""
+        """Weight-bias w/o node.meta: use label-level total-weight estimate.
+
+        - If the node has a weight, approximate the interval from this decode use to the next use as one full pass over model weights.
+          This is equivalent to traversing the full model weight set once.
+        - If a device has enough free weight-cache space for the full model weights, treat the weight as reusable on the next encounter.
+          Apply a gain (negative bias) to that device during prefill.
+        - Also maintain a per-weight hint so the next occurrence of the same weight_id can follow it.
+          Penalize candidates whose device_type does not match the stored hint.
+
+        Return the bias added to the score (negative encourages, positive penalizes).
+        """
 
         node = g.nodes[nid]
         wid = self._node_weight_id(node)
@@ -773,7 +783,24 @@ class BifocalScheduler(HEFTScheduler):
             ))
             penalty = float(lam * t_reload)
 
-        return float(penalty)
+        # ---- 2) gain in prefill if device can keep whole-model weights ----
+        gain = 0.0
+        phase_l = str(phase_eff or "").lower()
+        if phase_l == "prefill":
+            total_w = int(self._get_total_model_weight_bytes(g))
+            if total_w > 0 and self._device_can_hold_all_weights(dev, total_w):
+                eta = float(SCHED_WEIGHT_BIAS_ETA) if SCHED_WEIGHT_BIAS_ETA is not None else 1.0
+                t_reload = float(self._estimate_weight_reload_time(
+                    node,
+                    dev,
+                    label=self.label,
+                    batch=int(batch_eff),
+                    seq_len=int(seq_eff),
+                    phase=str(phase_eff),
+                ))
+                gain = float(-eta * t_reload)
+
+        return float(penalty + gain)
 
     def _get_total_model_weight_bytes(self, g: TaskGraph) -> int:
         """Return total model weight bytes (ND) from label if possible, else from graph."""
@@ -828,7 +855,7 @@ class BifocalScheduler(HEFTScheduler):
             for a in ("capacity", "cap", "max_bytes", "limit"):
                 try:
                     v = getattr(cache, a, None)
-                    if isinstance(v, (int, float)) and float(v) >= 0:
+                    if isinstance(v, (int, float)) and float(v) > 0:
                         return int(v)
                 except Exception:
                     continue
@@ -858,9 +885,12 @@ class BifocalScheduler(HEFTScheduler):
         except Exception:
             return 0
 
-    def _device_can_hold_all_weights(self, dev, working_set_bytes):
-        """Compare capacity with this device's unique assigned weight bytes."""
-        return self._device_weight_capacity_bytes(dev) >= working_set_bytes
+    def _device_can_hold_all_weights(self, dev, total_weight_bytes):
+        cap = self._device_weight_capacity_bytes(dev)
+        if dev.type == "pim":
+            pim_cnt = max(1, len(self.cluster.devices_by_type("pim")))
+            return cap >= math.ceil(total_weight_bytes / pim_cnt)
+        return cap >= total_weight_bytes
 
 
     def _update_plan_hints(self, assignments: Mapping[str, str], scheduled: set[str]) -> None:

@@ -286,8 +286,9 @@ def test_native_profiles_load_policy_and_use_correct_model(native_context, metho
             with gzip.open(plans / f"{key}.json.gz", "rt") as stream:
                 saved = json.load(stream)
             assert saved["replayed_total_ms"] == pytest.approx(curve["3"] * 1000)
-            assert saved["refresh_interval"] == 256
-            assert saved["reserved_decode_tokens"] == 4096
+            assert saved["refresh_interval"] == 1
+            assert saved["reserved_decode_tokens"] == 3
+            assert saved["score_decode_budget"] == 4096
     assert len(set(ends)) == 3
 
 
@@ -308,7 +309,7 @@ def test_worker_pool_profile_cache_and_configuration_freeze(native_context, tmp_
         gen.profile_shapes(tmp_path, "pd", shapes, workers=1)
 
 
-def test_reference_preparation_reuses_inputs_but_recomputes_pd_for_public_budget(tmp_path, config, monkeypatch):
+def test_original_reference_reuses_legacy_kv_inputs_and_pd(tmp_path, config, monkeypatch):
     source, out = tmp_path / 'frozen', tmp_path / 'reference'
     for name, value in (('config.json', config), ('selection.json', {'max_refresh_interval': 256}),
                         ('environment_config.json', gen.read_json(gen.ROOT / 'configs/environment.json')),
@@ -332,8 +333,9 @@ def test_reference_preparation_reuses_inputs_but_recomputes_pd_for_public_budget
     for path in source.rglob('*'):
         if path.is_file() and path.name != 'selection.json' and 'profiles' not in path.parts:
             assert (out / path.relative_to(source)).read_bytes() == path.read_bytes()
-    assert not (out / 'profiles/pd').exists()
-    assert gen.read_json(out / 'selection.json')['reserved_decode_tokens'] == 4096
+    assert (out / 'profiles/pd').exists()
+    assert gen.read_json(out / 'selection.json')['reserved_decode_tokens'] is None
+    assert gen.read_json(out / 'selection.json')['score_decode_budget'] == 4096
     assert not (out / 'models').exists()
     assert (out / 'bifocal_params.json').read_bytes() == params.read_bytes()
     for shape in shapes:

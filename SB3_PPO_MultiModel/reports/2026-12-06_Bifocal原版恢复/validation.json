@@ -1,0 +1,57 @@
+{
+  "job": 197004,
+  "state": "COMPLETED",
+  "exit_code": "0:0",
+  "tests": [
+    {
+      "file": "DOPS-Serve-onehot_SB3_PPO.xml",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "DOPS-Serve_SB3_PPO_MultiModel.xml",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "DOPS-Serve_SB3_PPO.xml",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "DOPS-Serve-onehot_SB3_PPO_MultiModel.xml",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "DOPS-Serve-multihead_SB3_PPO_MultiModel.xml",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "DOPS-Serve-multihead_SB3_PPO.xml",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "file": "onehot_integration.xml",
+      "tests": 58,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "total_passed": 82
+}
