@@ -170,7 +170,7 @@ def main():
     parser.add_argument("stage", choices=("search", "select", "reference"))
     parser.add_argument("out", type=Path)
     parser.add_argument("--workloads", type=Path, default=ROOT / "configs/multimodel432.json")
-    parser.add_argument("--candidates", type=Path, default=ROOT / "configs/bifocal_multimodel64.json")
+    parser.add_argument("--candidates", type=Path, default=ROOT / "configs/bifocal_original_candidates.json")
     parser.add_argument("--baselines", type=Path)
     parser.add_argument("--params", type=Path, default=ROOT / "configs/bifocal_reference.json")
     parser.add_argument("--limit", type=int)

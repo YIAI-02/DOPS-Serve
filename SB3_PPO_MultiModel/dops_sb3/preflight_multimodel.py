@@ -34,10 +34,10 @@ def preflight(out, include_bifocal=True):
                              "cache_fractions": obs[1:15].tolist(),
                              "partial_simulated_s": info["simulated_time_s"],
                              "host_wall_s": time.perf_counter() - start})
-    candidates = json.loads((ROOT / "configs/bifocal_multimodel64.json").read_text())
+    candidates = json.loads((ROOT / "configs/bifocal_original_candidates.json").read_text())
     replays = []
     for model in (("1.8b", "7b", "14b") if include_bifocal else ()):
-        result = run_trial(candidates["h2_g0.5_p64_d512"], 0, save_plans=True, save_profiles=False,
+        result = run_trial(candidates["original_backup"], 0, save_plans=True, save_profiles=False,
                            model_variant=model, prompt_length=64, batch=1, decode_length=4,
                            refresh_interval=refresh_stride(4, 256),
                            max_refresh_interval=256)
