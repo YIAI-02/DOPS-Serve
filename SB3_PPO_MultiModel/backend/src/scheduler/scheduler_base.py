@@ -25,6 +25,7 @@ class SchedulerBaseCoreMixin:
         self._act_resident: Dict[Tuple[str, str], int] = {}# (dev_name, nid) -> bytes retained on device
         self._act_refcnt: Dict[str, int] = {}
 
+        capacity_ratio = cluster.runtime_capacity_ratio or PIM_RUNTIME_LRU_THRESHOLD
         # Register PIM runtime budgets to buffer manager (unify all PIM-space checks there)
         pim_devs = [d for d in self.cluster.devices.values() if d.type == 'pim']
         if pim_devs:
@@ -37,7 +38,7 @@ class SchedulerBaseCoreMixin:
             phy_caps: List[int] = []
             for d in pim_devs:
                 phy_bytes = int(d.mem_capacity_GB * 1024**3)
-                runtime_cap = max(0, int(PIM_RUNTIME_LRU_THRESHOLD * phy_bytes))
+                runtime_cap = max(0, int(capacity_ratio * phy_bytes))
                 phy_caps.append(phy_bytes)
                 runtime_caps.append(runtime_cap)
 
@@ -72,7 +73,7 @@ class SchedulerBaseCoreMixin:
             if d.type == 'pim':
                 continue
             phy = int(d.mem_capacity_GB * 1024**3)
-            cap = max(0, int(PIM_RUNTIME_LRU_THRESHOLD * phy))
+            cap = max(0, int(capacity_ratio * phy))
             self._runtime_cap[name] = cap
             self.buffer.register_runtime_device(
                 str(name),phy_bytes=int(phy),runtime_limit_bytes=int(cap),weight_cache_capacity_bytes=int(cap),
@@ -356,6 +357,7 @@ class SchedulerBaseHelperMixin:
         self._act_refcnt.clear()
         self._last_op_trace_extra = {}
         self._collective_output_devs = {}
+        self._received_activations = defaultdict(dict)
         # KV/activation runtime states on PIM are centrally managed in buffer manager
         try:
             self.buffer.reset_runtime_state()
@@ -627,6 +629,16 @@ class SchedulerBaseHelperMixin:
             host = self.cost.get_host_device()
             host_name = str(getattr(host, "name", "")) if host is not None else ""
             return dev_name == host_name
+
+        if self.label.tp_pims and dev_type == "pim":
+            shard = attrs.get("head_shard", attrs.get("ffn_shard"))
+            if shard is not None and dev_name != self.label.tp_pims[shard]:
+                return False
+
+        if self.label.qk_sv_same_device and name_up in ("SOFTMAX", "SV"):
+            qk = f"L{attrs['layer']}_QK_s{attrs['head_shard']}"
+            if qk in self._node_placement and self._node_placement[qk] != dev_name:
+                return False
 
         # ---- 2) KV locality restriction (multi-PIM KV placement) ----
         if kv_place == 'pim':
@@ -1740,6 +1752,9 @@ class SchedulerBaseTimingMixin:
             if udev and (udev, u) in self._act_resident and self._act_refcnt[u] == 0:
                 bytes_kept = int(self._act_resident.pop((udev, u), 0))
                 self.buffer.pim_release_activation(str(udev), bytes_kept, commit=True)
+            if self._act_refcnt[u] == 0:
+                for target, (_, size) in self._received_activations.pop(u, {}).items():
+                    self.buffer.pim_release_activation(target, size, commit=True)
 
     def _get_graph_index(self, g):
         cache = getattr(self, "_graph_index_cache", None)
@@ -1808,7 +1823,8 @@ class SchedulerBaseTimingMixin:
             t_direct = float(self.cost.comm_cost(src_dev, dst_dev, int(size_nd)))
             if (not math.isfinite(float(t_direct))) or float(t_direct) <= 0.0:
                 return (float("inf"), float("inf"))
-            if (src_dev.name, prod_nid) not in self._act_resident:
+            on_ring = self.cluster.topology == "switch" and prod_nid in self._collective_output_devs
+            if (src_dev.name, prod_nid) not in self._act_resident and not on_ring:
                 return (float('inf'), float('inf'))
             # Convert src_fmt -> ND on source if needed; then send ND bytes.
             size_src = self.cost.format_size(int(bytes_nd), src_fmt)
@@ -1929,6 +1945,10 @@ class SchedulerBaseTimingMixin:
                     )
                     inbound_end_times.append(float(ready))
             else:
+                received = self._received_activations.get(u, {}).get(dev.name)
+                if received is not None:
+                    inbound_end_times.append(received[0])
+                    continue
                 # Different devices: choose best path (direct vs via host), also handles format conversion.
                 l2s, ready = self._reserve_activation_transfer_best_path(
                     prod_nid=u,
@@ -1939,6 +1959,10 @@ class SchedulerBaseTimingMixin:
                     pred_finish=pred_finish,
                     commit=commit,
                 )
+                if commit and self.cluster.topology == "switch" and len(g.successors(u)) > 1:
+                    # Keep one target copy for sibling consumers until the last DAG use.
+                    if self.buffer.pim_reserve_activation(dev.name, pred_write, commit=True):
+                        self._received_activations[u][dev.name] = (ready, pred_write)
                 inbound_start_times.append(float(l2s))
                 inbound_end_times.append(float(ready))
 

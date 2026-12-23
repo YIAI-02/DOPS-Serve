@@ -29,6 +29,8 @@ class PlanLabel:
     kv_bytes_by_pim: Dict[str, int] = field(default_factory=dict)
     # Optional: which dimension is used for KV partitioning ('layer' or 'kv_head').
     kv_partition_dim: str = "kv_head"
+    tp_pims: tuple[str, ...] = ()
+    qk_sv_same_device: bool = False
 
     # ---- PIM static weight budget ----
     pim_weight_capacity_bytes: int = 0

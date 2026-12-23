@@ -36,9 +36,10 @@ SEGMENTS = segment_count(DECODE_LENGTH)
 EPISODE_STEPS = SEGMENTS * len(OPERATORS)
 
 
-def make_evaluator(model_variant=None):
-    return FixedPlacementEvaluator(ROOT / "backend", ROOT / "configs/environment.json", {}, 0,
-                                   model_variant=model_variant)
+def make_evaluator(model_variant=None, *, environment=None, workload=None):
+    path = ROOT / (environment or "configs/environment.json")
+    return FixedPlacementEvaluator(ROOT / "backend", path, {}, 0,
+                                   model_variant=model_variant, workload=workload)
 
 
 def model_shapes(workloads):
@@ -116,7 +117,7 @@ class SharedPlacement:
             if nid == "L0_LN":
                 continue
             if source in choices:
-                mapping[nid] = self.npu if choices[source] == 0 else f"PIM{shard}"
+                mapping[nid] = self.npu if choices[source] == 0 else self.compiler.devices[shard + 1]
         return mapping
 
     def plan(self, actions):

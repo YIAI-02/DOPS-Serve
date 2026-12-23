@@ -22,8 +22,13 @@ class ModelShape:
     batch: int
     max_seq_len: int     # Maximum sequence length (for graph structure)
 
+    explicit_head_dim: Optional[int] = None
+
     @property
     def head_dim(self) -> int:
+        # Qwen3-4B projects 2560 hidden features to 32 x 128 query features.
+        if self.explicit_head_dim is not None:
+            return int(self.explicit_head_dim)
         return int(self.dim // max(1, int(self.n_heads)))
 
 

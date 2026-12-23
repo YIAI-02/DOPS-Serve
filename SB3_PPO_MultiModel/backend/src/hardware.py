@@ -52,6 +52,8 @@ class Cluster:
         self.links: Dict[Tuple[str, str], float] = {}
         self.link_specs: Dict[Tuple[str, str], LinkSpec] = {}
         self.topology: str = 'fc'
+        self.fast_peak = False
+        self.runtime_capacity_ratio: Optional[float] = None
         self.default_link_spec: Optional[LinkSpec] = None
         self.pim_memory: Dict[str, Any] = {}
 
@@ -96,7 +98,7 @@ class Cluster:
             return spec
 
         # FC fabrics: unspecified pairs use the shared default link spec.
-        if str(getattr(self, 'topology', '')).strip().lower() == 'fc' and self.default_link_spec is not None:
+        if str(getattr(self, 'topology', '')).strip().lower() in ('fc', 'switch') and self.default_link_spec is not None:
             return self.default_link_spec
 
         bw = float(self.links.get((a, b), 0.0))
@@ -109,7 +111,7 @@ class Cluster:
         bw = self.links.get((a, b), None)
         if bw is not None:
             return float(bw)
-        if str(getattr(self, 'topology', '')).strip().lower() == 'fc' and self.default_link_spec is not None:
+        if str(getattr(self, 'topology', '')).strip().lower() in ('fc', 'switch') and self.default_link_spec is not None:
             return float(getattr(self.default_link_spec, 'bw_GBs', 0.0) or 0.0)
         return 0.0
 
@@ -121,6 +123,11 @@ def _pim_capacity_bytes(pim_mem_cfg: Dict[str, Any]) -> Optional[int]:
     """Compute total PIM memory capacity in bytes from an address map."""
     if not isinstance(pim_mem_cfg, dict):
         return None
+
+    # Explicit sizes are bytes. The historical address map counts bits.
+    cap_b = pim_mem_cfg.get('capacity_bytes', pim_mem_cfg.get('capacity_B'))
+    if cap_b is not None:
+        return int(cap_b)
 
     addr = pim_mem_cfg.get('addr_map') or pim_mem_cfg.get('address_map') or pim_mem_cfg.get('addrmap')
     if not isinstance(addr, dict):
@@ -143,14 +150,6 @@ def _pim_capacity_bytes(pim_mem_cfg: Dict[str, Any]) -> Optional[int]:
     col = _get_int('column', 'columns')
     off = _get_int('offset', 'offset_bits', 'offset_bytes')
 
-    # Explicit override if user provides a capacity directly.
-    cap_b = pim_mem_cfg.get('capacity_bytes') or pim_mem_cfg.get('capacity_B')
-    if cap_b is not None:
-        try:
-            return int(cap_b)
-        except Exception:
-            pass
-
     if unit in ('bits', 'bit'):
         # Treat each field as number of address bits.
         if None in (row, ch, bk, col, off):
@@ -158,7 +157,7 @@ def _pim_capacity_bytes(pim_mem_cfg: Dict[str, Any]) -> Optional[int]:
         total_bits = int(row) + int(ch) + int(bk) + int(col) + int(off)
         if total_bits < 0 or total_bits > 62:
             return None
-        return int(1) << int(total_bits)
+        return (1 << total_bits) // 8
 
     # Otherwise treat fields as counts.
     if None in (row, ch, bk, col):
@@ -176,7 +175,7 @@ def _pim_capacity_bytes(pim_mem_cfg: Dict[str, Any]) -> Optional[int]:
         return None
 
     try:
-        return int(row) * int(ch) * int(bk) * int(col) * int(line_bytes_i)
+        return int(row) * int(ch) * int(bk) * int(col) * int(line_bytes_i) // 8
     except Exception:
         return None
 
@@ -189,11 +188,11 @@ def _check_pim_capacity_matches(dev_name: str, mem_capacity_GB: float, pim_mem_c
         cap_b = None
     if cap_b is None:
         raise ValueError(
-            f"PIM device '{dev_name}' is missing a valid pim_memory.addr_map for capacity check. "
+            f"PIM device '{dev_name}' needs pim_memory.capacity_bytes or a valid addr_map for capacity check. "
             f"Please set devices[].pim_memory={{'addr_map_unit':..., 'addr_map':{{row/channel/bank/column/offset}}}}."
         )
 
-    cap_gib = float(cap_b) / float(1024 ** 3) / 8 
+    cap_gib = float(cap_b) / float(1024 ** 3)
     target = float(mem_capacity_GB or 0.0)
     # Allow a tiny tolerance (floating JSON values).
     tol = max(1e-6, abs(target) * 1e-6)
@@ -265,6 +264,14 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
     except Exception:
         c.pim_memory = {}
 
+    # Historical *_GBs fields are GiB/s internally. Convert SI bandwidth once.
+    bw_scale = {'GiB/s': 1.0, 'GB/s': 1e9 / 2**30}[hw_cfg.get('bandwidth_unit', 'GiB/s')]
+    c.fast_peak = bool(hw_cfg.get('fast_peak', False))
+    if 'runtime_capacity_ratio' in hw_cfg:
+        c.runtime_capacity_ratio = float(hw_cfg['runtime_capacity_ratio'])
+        if not 0 < c.runtime_capacity_ratio <= 1:
+            raise ValueError('runtime_capacity_ratio must be in (0, 1]')
+
     # Parse loaded hw_cfg
     for d in hw_cfg.get('devices', []):
         if not isinstance(d, dict):
@@ -287,7 +294,7 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
             name=d['name'],
             type=d['type'],
             tflops=float(d.get('tflops', 0)),
-            mem_bw_GBs=float(d.get('mem_bw_GBs', 0)),
+            mem_bw_GBs=float(d.get('mem_bw_GBs', 0)) * bw_scale,
             mem_capacity_GB=float(d.get('mem_capacity_GB', 0)),
             pim_type=d.get('pim_type'),
             attached_npu=d.get('attached_npu'),
@@ -339,7 +346,7 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
             pass
         return float(default)
 
-    d_flit = int(link_defaults.get('flit_size_B', link_defaults.get('flit_size', 16)) or 16)
+    d_flit = int(link_defaults.get('flit_size_B', link_defaults.get('flit_size', 16)))
     d_maxp = int(link_defaults.get('max_payload_B', link_defaults.get('max_payload', 256)) or 256)
     d_lat = _read_time_s(link_defaults, 'latency_s', 'latency_us', 'latency_ns', 0.0)
     d_ovh = _read_time_s(link_defaults, 'overhead_s', 'overhead_us', 'overhead_ns', 0.0)
@@ -360,7 +367,7 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
                     continue
         return None
 
-    if c.topology == 'fc':
+    if c.topology in ('fc', 'switch'):
         bw_fc = _read_bw_gbs(
             hw_cfg,
             'fc_bw_GBs', 'fc_bw', 'fc_bandwidth_GBs', 'fc_bandwidth',
@@ -387,7 +394,7 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
         if bw_fc is not None and float(bw_fc) > 0.0:
             # Use the same latency/overhead/packet parameters as link_defaults unless explicitly overridden per-link.
             c.default_link_spec = LinkSpec(
-                bw_GBs=float(bw_fc),
+                bw_GBs=float(bw_fc) * bw_scale,
                 latency_s=float(d_lat),
                 overhead_s=float(d_ovh),
                 flit_size_B=int(d_flit),
@@ -421,7 +428,7 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
         bw = float(l.get('bw_GBs', l.get('bw', l.get('bandwidth_GBs', 0.0))) or 0.0)
         lat = _read_time_s(l, 'latency_s', 'latency_us', 'latency_ns', d_lat)
         ovh = _read_time_s(l, 'overhead_s', 'overhead_us', 'overhead_ns', d_ovh)
-        flit = int(l.get('flit_size_B', l.get('flit_size', d_flit)) or d_flit)
+        flit = int(l.get('flit_size_B', l.get('flit_size', d_flit)))
         maxp = int(l.get('max_payload_B', l.get('max_payload', d_maxp)) or d_maxp)
-        c.connect(str(a), str(b), float(bw), latency_s=float(lat), overhead_s=float(ovh), flit_size_B=int(flit), max_payload_B=int(maxp))
+        c.connect(str(a), str(b), float(bw) * bw_scale, latency_s=float(lat), overhead_s=float(ovh), flit_size_B=int(flit), max_payload_B=int(maxp))
     return c

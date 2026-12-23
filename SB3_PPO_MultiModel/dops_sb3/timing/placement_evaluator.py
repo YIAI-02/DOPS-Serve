@@ -43,10 +43,16 @@ class StepResult:
 
 class PlacementEvaluator:
     def can_reserve(self, snapshot, prompt_len, max_tokens):
-        total_tokens = sum(snapshot.kv_reserved_tokens.values()) + prompt_len + max_tokens
-        needed = total_tokens * self.kv_bytes_per_token_per_pim
-        return all(needed <= snapshot.scheduler.buffer.pim_state[p].limit_bytes - getattr(self, "kv_headroom_bytes", 0)
-                   for p in ("PIM0", "PIM1"))
+        tokens = self._allocated_tokens(snapshot, prompt_len + max_tokens)
+        states = snapshot.scheduler.buffer.pim_state
+        return all(tokens * size <= states[p].limit_bytes - self.kv_headroom_bytes
+                   for p, size in self.kv_bytes_per_token.items())
+
+    def _allocated_tokens(self, snapshot, extra=0):
+        # Round each request independently. The logical write limit stays exact.
+        block = self.config.get("kv_block_tokens", 1)
+        return sum((n + block - 1) // block * block
+                   for n in (*snapshot.kv_reserved_tokens.values(), extra))
 
     def reserve(self, snapshot, request_id, prompt_len, max_tokens):
         if request_id in snapshot.kv_reserved_tokens:
@@ -64,10 +70,11 @@ class PlacementEvaluator:
 
     def _update_budgets(self, snapshot):
         scheduler = snapshot.scheduler
-        reserved = sum(snapshot.kv_reserved_tokens.values()) * self.kv_bytes_per_token_per_pim
-        scheduler.label.kv_total_bytes = reserved * 2
-        scheduler.label.kv_bytes_by_pim = {"PIM0": reserved, "PIM1": reserved}
-        for device in ("PIM0", "PIM1"):
+        tokens = self._allocated_tokens(snapshot)
+        label = scheduler.label
+        label.kv_bytes_by_pim = {p: tokens * size for p, size in self.kv_bytes_per_token.items()}
+        label.kv_total_bytes = label.kv_total_bytes_all = label.kv_total_bytes_on_pim = sum(label.kv_bytes_by_pim.values())
+        for device, reserved in label.kv_bytes_by_pim.items():
             state = scheduler.buffer.pim_state[device]
             scheduler.buffer.register_pim_device(
                 device, phy_bytes=state.phy_bytes, runtime_limit_bytes=state.limit_bytes,
@@ -131,7 +138,7 @@ class PlacementEvaluator:
 class FixedPlacementEvaluator(PlacementEvaluator):
     """Environment cost and execution only; no learned policy is loaded."""
 
-    def __init__(self, backend_root, config_path, parameters, kv_headroom_bytes, *, model_variant=None):
+    def __init__(self, backend_root, config_path, parameters, kv_headroom_bytes, *, model_variant=None, workload=None):
         sys.path.insert(0, str(Path(backend_root) / "src"))
         import config as native_config
         for name, value in parameters.items():
@@ -142,6 +149,8 @@ class FixedPlacementEvaluator(PlacementEvaluator):
         from .placement_cost import RaggedCostModel, ContinuousScheduler
 
         cfg = _load_cfg_from_json(str(config_path))
+        if workload is not None:
+            cfg.update(workload)
         if model_variant is not None:
             cfg["model_variant"] = model_variant
         _apply_runtime_config_overrides(cfg)
@@ -153,7 +162,12 @@ class FixedPlacementEvaluator(PlacementEvaluator):
             raise ValueError("Configuration cannot place KV on PIM")
         graph = _apply_kv_place_constraints(graph, "pim")
         label.kv_total_bytes = label.kv_total_bytes_all = label.kv_total_bytes_on_pim = 0
-        label.kv_bytes_by_pim = {"PIM0": 0, "PIM1": 0}
+        label.kv_bytes_by_pim = dict.fromkeys(label.kv_heads_by_pim, 0)
+        if cfg.get("pin_tp_shards"):
+            label.tp_pims = tuple(label.kv_heads_by_pim)
+            if len(label.tp_pims) != cfg["tp_qkv_effective"] or len(label.tp_pims) != cfg["tp_ffn_effective"]:
+                raise ValueError("Pinned TP requires one attention and FFN shard per PIM")
+        label.qk_sv_same_device = cfg.get("qk_sv_same_device", False)
         cost = RaggedCostModel(cluster, dtype=cfg["dtype"], npu_backend=cfg["npu_backend"],
                                pim_fast_mode=cfg["pim_fast_mode"], tp_qkv=cfg["tp_qkv"],
                                tp_ffn=cfg["tp_ffn"], simulation_log_file="/dev/null")
@@ -164,7 +178,8 @@ class FixedPlacementEvaluator(PlacementEvaluator):
                                           for n in graph.nodes.values() if n.weight_id})
         self.compiler = StaticPlacementCompiler(graph, scheduler)
         self.initial = PlacementSnapshot(scheduler)
-        self.kv_bytes_per_token_per_pim = 2 * (self.shape.n_kv_heads // 2) * self.shape.head_dim * self.shape.layer_num * 2
+        per_head = 2 * self.shape.head_dim * self.shape.layer_num * label.kv_dtype_bytes
+        self.kv_bytes_per_token = {p: int(per_head * len(heads)) for p, heads in label.kv_heads_by_pim.items()}
         self.kv_headroom_bytes = int(kv_headroom_bytes)
         self.config = cfg
 

@@ -1,0 +1,11 @@
+{
+  "type": "qwen3_4b",
+  "hidden_dim": 2560,
+  "layer_num": 36,
+  "intermediate_dim": 9728,
+  "q_head_num": 32,
+  "kv_head_num": 8,
+  "head_dim": 128,
+  "vocab_size": 151936,
+  "rotary_embedding_dim": 128
+}

@@ -85,9 +85,19 @@ class ContinuousScheduler(NaiveTopoScheduler):
 
     operator_timing = None
 
+    def _earliest_finish_on_device(self, g, nid, dev, label, phase, commit):
+        if commit or self.cluster.topology != "switch":
+            return super()._earliest_finish_on_device(g, nid, dev, label, phase, commit)
+        # All inbound transfers of a candidate share one tentative RX timeline.
+        self.comm.preview_ports = {}
+        try:
+            return super()._earliest_finish_on_device(g, nid, dev, label, phase, commit)
+        finally:
+            self.comm.preview_ports = None
+
     def _earliest_finish_allreduce(self, g, nid, label, phase, commit):
-        if self.cluster.topology != "fc":
-            raise ValueError("placement v1 requires the specified FC interconnect")
+        if self.cluster.topology not in ("fc", "switch"):
+            raise ValueError("placement requires FC or switch connectivity")
         node = g.nodes[nid]
         rd, wr = self.cost.estimate_activation_bytes(node, self.batch, self.seq_len, phase)
         tensor_bytes = max(rd, wr)

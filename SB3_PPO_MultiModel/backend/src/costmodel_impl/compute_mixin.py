@@ -231,6 +231,9 @@ class CostModelComputeMixin:
 
     def _compute_utilization(self, flops: float, dev: DeviceSpec) -> float:
         """Heuristic utilization of peak compute throughput for small workloads."""
+        # Peak-rate fast experiments have no calibrated utilization curve.
+        if self.cluster.fast_peak:
+            return 1.0
         cfg = getattr(_config, 'COMPUTE_UTILIZATION', None)
         if not isinstance(cfg, dict) or not cfg:
             return 1.0
@@ -366,6 +369,8 @@ class CostModelComputeMixin:
     # Kernel-launch / runtime overhead (NPU/GPU)
     # ---------------------------------------------------------------------
     def _kernel_launch_cfg(self, dev: Optional[DeviceSpec] = None) -> Dict[str, Any]:
+        if self.cluster.fast_peak:
+            return {}
         cfg = getattr(_config, 'KERNEL_LAUNCH_OVERHEAD', None)
         if not isinstance(cfg, dict) or not cfg:
             return {}

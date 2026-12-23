@@ -19,7 +19,7 @@ import time
 import warnings
 
 from .execution import (ROOT, DECODE_LENGTH, REFRESH_TOKENS, PROMPT_LENGTH,
-                        PrefixExecution, cold_snapshot, full_replay,
+                        OPERATORS, PrefixExecution, SharedPlacement, cold_snapshot, full_replay,
                         ensure_new_output, make_evaluator, request_shape)
 
 sys.path.insert(0, str(ROOT / "backend/src"))
@@ -81,7 +81,7 @@ def key(params):
 def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, batch=1,
               decode_length=DECODE_LENGTH, save_profiles=True, model_variant=None,
               max_refresh_interval=None, refresh_interval=REFRESH_TOKENS,
-              reserved_decode_tokens=None, score_decode_budget=None):
+              reserved_decode_tokens=None, score_decode_budget=None, environment=None):
     """运行备份原版：KV 预留、评分预算、刷新间隔分别传入，不替换原评分公式。"""
     begin = time.perf_counter()
     if params.get("far_mode", "original") not in ("original", "legacy"):
@@ -97,7 +97,8 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
         module.SCHED_JOINT_LK_ENABLE = True
         for name, field in KNOBS.items():
             setattr(module, field, params[name])
-    evaluator = make_evaluator(model_variant)
+    workload = dict(batch=batch, prefill_len=prompt_length, decode_len=reservation)
+    evaluator = make_evaluator(model_variant, environment=environment, workload=workload if environment else None)
     base = evaluator.initial.scheduler
     scheduler = ContinuousBifocal(base.cluster, base.cost, base.label,
                                  batch=batch, seq_len=prompt_length,
@@ -107,7 +108,7 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
     evaluator.initial.scheduler = scheduler
     snapshot = cold_snapshot(evaluator, prompt_length, batch, reservation)
     scheduler, graph = snapshot.scheduler, evaluator.compiler.dag
-    phases, plans = [], []
+    phases, plans, phase_stats = [], [], []
     plan = None
     for step in range(decode_length + 1):
         phase, token = ("prefill", -1) if step == 0 else ("decode", step - 1)
@@ -137,6 +138,12 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
         end = max(snapshot.now, scheduler.makespan(schedule),
                   *scheduler.avail.values(), *scheduler.comm.timeline_end.values())
         assert all(task.start >= snapshot.now - 1e-14 for task in schedule)
+        if environment and save_plans:
+            traffic = Counter()
+            for event in scheduler.stats.comm_events:
+                traffic[event["tag"]] += event["bytes"]
+            phase_stats.append({"step": step, "bytes_by_transfer": dict(traffic),
+                                "peak_bytes": dict(scheduler.peak_runtime_bytes)})
         phases.append((end - snapshot.now) * 1000)
         snapshot.now = end
         for request in shapes:
@@ -148,6 +155,10 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
               "decode_ms": sum(phases[1:]), "refresh_interval": refresh_interval,
               "reserved_decode_tokens": reservation, "score_decode_budget": budget,
               "wall_s": time.perf_counter() - begin, "score_calls": dict(scheduler.score_calls)}
+    if environment:
+        result.update(environment=str(environment), model_variant=evaluator.config["model_variant"])
+        if save_plans:
+            result["phase_stats"] = phase_stats
     if model_variant is not None:
         result.update(model_variant=model_variant, max_refresh_interval=max_refresh_interval)
     if save_plans:
@@ -158,8 +169,11 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
 def verify_replay(result):
     prompt_length, batch = result.get("prompt_length", PROMPT_LENGTH), result.get("batch", 1)
     decode_length = result.get("decode_length", DECODE_LENGTH)
-    evaluator = make_evaluator(result.get("model_variant"))
-    snapshot = cold_snapshot(evaluator, prompt_length, batch, result.get("reserved_decode_tokens", decode_length))
+    reservation = result.get("reserved_decode_tokens", decode_length)
+    environment = result.get("environment")
+    workload = dict(batch=batch, prefill_len=prompt_length, decode_len=reservation)
+    evaluator = make_evaluator(result.get("model_variant"), environment=environment, workload=workload if environment else None)
+    snapshot = cold_snapshot(evaluator, prompt_length, batch, reservation)
     plans = {entry["step"]: entry["plan"] for entry in result["plans"]}
     for step in range(1 + decode_length):
         if step in plans:
@@ -167,10 +181,57 @@ def verify_replay(result):
         execution = PrefixExecution(evaluator, snapshot, "prefill" if step == 0 else "decode", prompt_length)
         # 列表调度允许自由拓扑序；仅替换导出的顺序，其余复用原完整执行内核。
         execution.order = tuple(plan["order"])
+        start = snapshot.now
         execution.advance(plan["device_by_node"])
         assert execution.done
+        if environment:
+            assert math.isclose((snapshot.now - start) * 1000, result["phases_ms"][step], rel_tol=0, abs_tol=1e-9), step
     assert math.isclose(snapshot.now * 1000, result["total_ms"], rel_tol=0, abs_tol=1e-9)
     return snapshot.now * 1000
+
+
+def export_tp_placement(result, out, *, project_shared=False):
+    """导出原始分片。可选的九位多数表决单独从冷态回放，不参与 Bifocal 评分。"""
+    prompt, batch = result["prompt_length"], result["batch"]
+    reservation = result["reserved_decode_tokens"]
+    evaluator = make_evaluator(result["model_variant"], environment=result["environment"],
+                               workload=dict(batch=batch, prefill_len=prompt, decode_len=reservation))
+    npu, *pims = evaluator.compiler.devices
+    count = evaluator.shape.layer_num * len(pims)
+    segments = {}
+    with (out / "placement.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "layer", "shard", *OPERATORS])
+        for entry in result["plans"]:
+            mapping = entry["plan"]["device_by_node"]
+            votes = Counter()
+            for layer in range(evaluator.shape.layer_num):
+                for shard, pim in enumerate(pims):
+                    devices = [mapping[f"L{layer}_{op}_s{shard}"] for op in OPERATORS]
+                    assert all(dev in (npu, pim) for dev in devices)
+                    writer.writerow([entry["step"], layer, shard, *("NPU" if d == npu else d for d in devices)])
+                    votes.update(op for op, d in zip(OPERATORS, devices) if d == pim)
+            segments[entry["step"]] = [votes[op] for op in OPERATORS]
+    if not project_shared:
+        return
+
+    placement = SharedPlacement(evaluator)
+    snapshot = cold_snapshot(evaluator, prompt, batch, reservation)
+    actions = [0] * len(OPERATORS)
+    projected, times = [], []
+    for step in range(result["decode_length"] + 1):
+        if step in segments:
+            # 每类算子在所有层和分片间投票。平票延续上一段，初值为 NPU。
+            actions = [prev if 2 * n == count else int(2 * n > count)
+                       for n, prev in zip(segments[step], actions)]
+            plan = placement.plan(actions)
+            projected.append({"step": step, "pim_counts": segments[step], "action": "".join(map(str, actions))})
+        phase = "prefill" if step == 0 else "decode"
+        shapes = request_shape(snapshot, phase, prompt)
+        times.append(evaluator.evaluate(snapshot, plan, phase, shapes, inplace=True).duration_s * 1000)
+    report = {"method": "shared_majority", "order": OPERATORS, "segments": projected,
+              "phases_ms": times, "total_ms": snapshot.now * 1000}
+    (out / "shared.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
 def coarse_candidates(count):
@@ -230,13 +291,15 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--params", type=Path)
-    parser.add_argument("--prompt-length", type=int, default=PROMPT_LENGTH, help="单组参数实验的输入长度")
-    parser.add_argument("--batch", type=int, default=1, help="单组参数实验的同步请求数")
-    parser.add_argument("--decode-length", type=int, default=DECODE_LENGTH, help="单组参数实验的 decode token 数")
+    parser.add_argument("--environment", help="单次分配的环境 JSON，路径相对 SB3_PPO_MultiModel")
+    parser.add_argument("--project-shared", action="store_true", help="额外回放九位多数表决方案，独立输出 shared.json")
+    parser.add_argument("--prompt-length", type=int, help="单组参数实验的输入长度")
+    parser.add_argument("--batch", type=int, help="单组参数实验的同步请求数")
+    parser.add_argument("--decode-length", type=int, help="单组参数实验的 decode token 数")
     parser.add_argument("--refresh-interval", type=int, default=REFRESH_TOKENS, help="外生 decode 重排间隔")
     parser.add_argument("--reserved-decode-tokens", type=int, help="KV 预留；省略时为定长基准的 decode-length")
     parser.add_argument("--score-decode-budget", type=int, help="原版摊销评分预算；省略时为 decode-length")
-    parser.add_argument("--model-variant", choices=("1.8b", "7b", "14b"))
+    parser.add_argument("--model-variant", choices=("1.8b", "4b", "7b", "14b"))
     parser.add_argument("--candidates", type=Path, help="使用已保存的参数列表继续搜索边界。")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=4)
@@ -245,6 +308,17 @@ def main():
     parser.add_argument("--top", type=int, default=5)
     args = parser.parse_args()
     args.out = ensure_new_output(args.out)
+    if (args.environment or args.model_variant) and (not args.params or args.check):
+        parser.error("--environment 和 --model-variant 仅用于 --params 单次分配")
+    cfg = json.loads((ROOT / args.environment).read_text()) if args.environment else {}
+    if args.project_shared and not cfg.get("pin_tp_shards"):
+        parser.error("--project-shared 需要指定固定 TP 分片的 --environment")
+    if args.prompt_length is None:
+        args.prompt_length = cfg.get("prefill_len", PROMPT_LENGTH)
+    if args.decode_length is None:
+        args.decode_length = cfg.get("decode_len", DECODE_LENGTH)
+    if args.batch is None:
+        args.batch = cfg.get("batch", 1)
     if os.environ.get("PYTHONHASHSEED") != "0":
         parser.error("请使用 PYTHONHASHSEED=0，以固定 ready 集合的遍历顺序。")
     if (args.prompt_length, args.batch, args.decode_length) != (PROMPT_LENGTH, 1, DECODE_LENGTH) and (not args.params or args.check):
@@ -263,10 +337,13 @@ def main():
         result = run_trial(params, args.seed, save_plans=True, prompt_length=args.prompt_length,
                            batch=args.batch, decode_length=args.decode_length,
                            model_variant=args.model_variant, refresh_interval=args.refresh_interval,
+                           environment=args.environment,
                            reserved_decode_tokens=args.reserved_decode_tokens, score_decode_budget=args.score_decode_budget)
         result["independent_replay_ms"] = verify_replay(result)
         (args.out / "result.json").write_text(json.dumps(result, indent=2))
-        print(json.dumps({k: v for k, v in result.items() if k not in ("plans", "phases_ms", "future_profiles")}))
+        if cfg.get("pin_tp_shards"):
+            export_tp_placement(result, args.out, project_shared=args.project_shared)
+        print(json.dumps({k: v for k, v in result.items() if k not in ("plans", "phases_ms", "phase_stats", "future_profiles")}))
         return
     start = time.perf_counter()
     records = []

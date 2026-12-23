@@ -1,13 +1,14 @@
-"""Compile exact NPU/PIM0/PIM1 node actions into a fixed plan."""
+"""Compile exact device actions into a fixed plan."""
 from __future__ import annotations
 
 
 class StaticPlacementCompiler:
-    """Exact three-device actions under the agreed static-task execution rules."""
+    """Exact device actions under the agreed static-task execution rules."""
 
     def __init__(self, dag, scheduler):
         self.dag, self.scheduler = dag, scheduler
-        self.devices = (scheduler.cluster.devices_by_type("npu")[0].name, "PIM0", "PIM1")
+        pims = sorted(d.name for d in scheduler.cluster.devices_by_type("pim"))
+        self.devices = (scheduler.cluster.devices_by_type("npu")[0].name, *pims)
         self.order = tuple(dag.topological())
         self.fixed_devices = {}
         nodes = []
@@ -27,13 +28,13 @@ class StaticPlacementCompiler:
             layer = int(node.attrs["layer"])
             mask = [scheduler._node_allowed_on(node, scheduler.cluster.devices[d]) for d in self.devices]
             if not any(mask):
-                raise ValueError(f"{nid}: no legal three-device action")
+                raise ValueError(f"{nid}: no legal device action")
             parent = -1
             if nid == f"L{layer}_LN":
                 parent = -2 if layer == 0 else positions[f"L{layer-1}_Add2"]
             elif nid == f"L{layer}_LN2":
                 parent = positions[f"L{layer}_Add1"]
-            elif node.name.upper() == "SOFTMAX":
+            elif node.name.upper() == "SOFTMAX" or (scheduler.label.qk_sv_same_device and node.name.upper() == "SV"):
                 parent = positions[f"L{layer}_QK_s{node.attrs['head_shard']}"]
             if parent >= i:
                 raise ValueError(f"{nid}: fixed device rule does not follow the node order")
@@ -67,7 +68,7 @@ class StaticPlacementCompiler:
             parent = self.fixed_from[i]
             if parent == -2 and action != 0 or parent >= 0 and action != int(actions[parent]):
                 raise ValueError(f"{nid}: fixed small-operator rule violated")
-            if action not in (0, 1, 2) or not self.masks[i][action]:
+            if not 0 <= action < len(self.devices) or not self.masks[i][action]:
                 raise ValueError(f"{nid}: illegal exact device action {action}")
             mapping[nid] = self.devices[action]
         return {"order": self.order, "device_by_node": mapping}

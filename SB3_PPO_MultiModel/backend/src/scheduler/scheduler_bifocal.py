@@ -642,44 +642,31 @@ class BifocalScheduler(HEFTScheduler):
         rep_npu = self._rep_device_by_type("npu")
         rep_pim = self._rep_device_by_type("pim")
 
-        # Representative pool used for *future* nodes.
-        rep_by_type: Dict[str, Optional[DeviceSpec]] = {"npu": rep_npu, "pim": rep_pim}
-
-        # Collect per-node allowed type options for the (h-1) future nodes.
-        type_options: List[List[str]] = []
+        # A globally idle PIM may not own the future node's TP or KV shard.
+        options: List[List[DeviceSpec]] = []
         for nid in chain[1:]:
             node = g.nodes[nid]
-            opts: List[str] = []
-            for t in ("npu", "pim"):
-                rep = rep_by_type.get(t)
-                if rep is None:
-                    continue
-                try:
-                    if self._node_allowed_on(node, rep):
-                        opts.append(t)
-                except Exception:
-                    # If allowed() check fails, be conservative and allow.
-                    opts.append(t)
+            pim = rep_pim
+            shard = node.attrs.get("head_shard", node.attrs.get("ffn_shard"))
+            if self.label.tp_pims and shard is not None:
+                pim = self.cluster.devices[self.label.tp_pims[shard]]
+            opts = [d for d in (rep_npu, pim) if d is not None and self._node_allowed_on(node, d)]
             if not opts:
-                # No representative device can run this node; fall back to no-lookahead.
                 return float(first_eft), {}
-            type_options.append(opts)
+            options.append(opts)
 
         best_finish = float("inf")
         best_assign: Dict[str, str] = {}
 
-        # Enumerate a constant number of patterns (<= 2^(H-1)).
-        for types_combo in itertools.product(*type_options):
-            devs: List[DeviceSpec] = [first_dev]
-
-            valid = True
-            for t in types_combo:
-                rep = rep_by_type.get(t)
-                if rep is None:
-                    valid = False
-                    break
-                devs.append(rep)
-            if not valid:
+        # Enumerate at most 2^(H-1) device-type patterns.
+        for future in itertools.product(*options):
+            devs = [first_dev, *future]
+            if self.label.qk_sv_same_device and any(
+                g.nodes[nid].name.upper() in ("SOFTMAX", "SV")
+                and g.nodes[chain[i - 1]].name.upper() in ("QK", "SOFTMAX")
+                and devs[i].name != devs[i - 1].name
+                for i, nid in enumerate(chain[1:], 1)
+            ):
                 continue
 
             finish, assign = self._simulate_chain_finish(

@@ -1,0 +1,37 @@
+{
+  "model_family": "qwen",
+  "model_variant": "4b",
+  "dtype": "fp16",
+  "batch": 4,
+  "prefill_len": 128,
+  "decode_len": 16,
+  "tp_qkv": 4,
+  "tp_ffn": 4,
+  "pin_tp_shards": true,
+  "qk_sv_same_device": true,
+  "kv_block_tokens": 16,
+  "npu_backend": "fast",
+  "pim_fast_mode": true,
+  "weight_source": "host",
+  "weight_format": "ND",
+  "weight_load_compute_overlap_ratio": 1.0,
+  "pim_weight_load_overlap_ratio": 0.5,
+  "dump_graph": false,
+  "simulation_log_file": "/dev/null",
+  "hardware": {
+    "topology": "switch",
+    "bandwidth_unit": "GB/s",
+    "link_bw_GBs": 64,
+    "link_defaults": {"latency_us": 2, "flit_size_B": 0},
+    "fast_peak": true,
+    "runtime_capacity_ratio": 1.0,
+    "devices": [
+      {"name": "CPU0", "type": "cpu", "tflops": 0.001, "mem_bw_GBs": 32768, "mem_capacity_GB": 8192},
+      {"name": "Ascend_310P3_NPU0", "type": "npu", "tflops": 70, "mem_bw_GBs": 204, "mem_capacity_GB": 43.240234375, "freq_ghz": 1.15},
+      {"name": "PIM0", "type": "pim", "arch": "ATLAS_16ch", "pim_type": "accel", "tflops": 15.36, "mem_bw_GBs": 1024, "mem_capacity_GB": 8, "freq_ghz": 1.0, "pim_memory": {"capacity_bytes": 8589934592}},
+      {"name": "PIM1", "type": "pim", "arch": "ATLAS_16ch", "pim_type": "accel", "tflops": 15.36, "mem_bw_GBs": 1024, "mem_capacity_GB": 8, "freq_ghz": 1.0, "pim_memory": {"capacity_bytes": 8589934592}},
+      {"name": "PIM2", "type": "pim", "arch": "ATLAS_16ch", "pim_type": "accel", "tflops": 15.36, "mem_bw_GBs": 1024, "mem_capacity_GB": 8, "freq_ghz": 1.0, "pim_memory": {"capacity_bytes": 8589934592}},
+      {"name": "PIM3", "type": "pim", "arch": "ATLAS_16ch", "pim_type": "accel", "tflops": 15.36, "mem_bw_GBs": 1024, "mem_capacity_GB": 8, "freq_ghz": 1.0, "pim_memory": {"capacity_bytes": 8589934592}}
+    ]
+  }
+}

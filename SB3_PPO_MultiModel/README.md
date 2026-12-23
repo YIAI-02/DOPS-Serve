@@ -1,3 +1,45 @@
+## 2026-12-23 · Qwen3-4B 在 310P3 和四颗 ATLAS 上的 Bifocal 分配
+
+在 `SB3_PPO_MultiModel/` 里执行以下命令。输出目录须为新目录，原来的 `configs/environment.json` 和 PPO 入口保持不变。
+
+```bash
+PYTHONHASHSEED=0 python -m dops_sb3.bifocal_search \
+  --params configs/bifocal_reference.json --environment configs/atlas16_tp4.json \
+  --project-shared --out artifacts/qwen3_4b_bs4_p128_d16
+```
+
+[独立环境](configs/atlas16_tp4.json) 默认 BS4，每请求 128 个输入 token，随后 16 次单 token Decode。可用 `--batch`、`--prompt-length`、`--decode-length`、`--refresh-interval` 覆盖。原版评分使用声明的 Decode 长度，默认每 4 步重排。权重从 Host 按需加载，同批各步保留缓存。
+
+| 设备 | FP16 峰值 | 本地带宽 | 单设备容量 |
+|---|---:|---:|---:|
+| Ascend 310P3 × 1 | 70 TFLOP/s | 204 GB/s | 44,278 MiB |
+| ATLAS 16ch × 4 | 15.36 TFLOP/s | 1,024 GB/s | 8 GiB |
+
+- 新硬件配置显式指定十进制 GB/s 和物理容量全额可用。Switch 按源 TX 和目标 RX 计争用，全双工，每次传输用时为 2 μs 加字节数除以 64,000 的微秒数。每颗 PIM 有独立时钟、缓存和端口。
+- [Qwen3-4B](backend/configs/qwen_4b_shape.json) 的头维为 128。每层四分片，各有 8 个 Q 头、2 个 KV 头和 2,432 个 FFN 中间通道。Bifocal 可逐层逐分片选择 NPU 或对应 PIM，同一分片的 QK、Softmax 和 SV 同设备。O、W2 由实际参与设备做 Ring AllReduce。共享输入可在同一目标复用。
+- 使用 DOPS fast/fast 峰值解析计时，不套用 910B 和 AIM 利用率曲线，不计额外内核启动开销。保留 DOPS 的权重加载重叠设置以及按头固定在 PIM 的 KV 策略，每请求按 16 token 向上取整预留，按有效长度读取。此处未实现混批、双端 KV 增量同步或 ATLAS 周期仿真。
+- 计算图覆盖 36 层、每次前向 2,088 个节点、7,266,631,680 字节矩阵权重，不含词嵌入、LM Head、采样或搜索墙钟。所有结果仅为这一固定批次的模拟值。
+
+### 原生分片结果
+
+`result.json` 保存完整调度顺序、设备、逐步时延、分类通信字节和峰值内存。独立回放逐步核对时延。`placement.csv` 每行是一组层号与分片号，均从 0 开始。下表为每类主算子放到 PIM 的分片数，每列分母为 36 × 4 = 144，其余分片在 NPU。
+
+| step | Q | K | V | QK | SV | O | W1 | W3 | W2 | 整段 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 · Prefill | 0 | 35 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 130.497 |
+| 1–4 | 71 | 36 | 71 | 144 | 144 | 36 | 72 | 36 | 36 | 111.882 |
+| 5–8 | 71 | 71 | 73 | 144 | 144 | 108 | 108 | 72 | 72 | 76.695 |
+| 9–12 | 106 | 106 | 108 | 144 | 144 | 109 | 144 | 72 | 108 | 54.535 |
+| 13–16 | 108 | 107 | 142 | 144 | 144 | 143 | 144 | 108 | 108 | 36.439 |
+
+seed 0 下，Prefill 为 130.497 ms，16 次 Decode 共 279.551 ms，合计 410.048 ms。
+
+可选的 `--project-shared` 另存 `shared.json`。按上表列顺序，每类算子多数表决，平票延续上一段，初值为 NPU。0 表示 NPU，1 表示四颗 PIM 共同执行。五段依次为 `000000000`、`000110000`、`001111100`、`111111101`、`111111111`。这组派生动作按 DOPS SharedPlacement 的固定拓扑序及辅助算子规则重新冷启动回放，合计 510.318 ms。它会改变分片归属和执行顺序，差值不能单独归因于共享动作约束。
+
+```bash
+PYTHONHASHSEED=0 python -m pytest -q tests/test_atlas16.py tests/test_bifocal_far.py
+```
+
 ## 2026-12-06：恢复备份原版 Bifocal
 
 正式 `run_trial` 与参考入口已恢复 `backup/bifocal-far-focus-2026-12-03` 验证过的原版评分和调度器。默认参数为 h=2、gamma=0.5、lambda=0.25、eta=0.1、amort_alpha=1、plan_hint_max=3。网格按声明 decode 长度评分；arrival 评分预算为 4096，KV 按实际批次长度预留，刷新间隔沿用实际 decode 长度。保留旧评估的已知长度假设。

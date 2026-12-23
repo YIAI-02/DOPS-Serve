@@ -26,7 +26,8 @@ def normalize_topology(topology: Optional[str]) -> str:
     if not topology:
         return 'fc'
     t = str(topology).strip().lower()
-    if t in ('fully_connected', 'full', 'fc', 'mesh'):
+    # A switch has direct connectivity. CommManager arbitrates the ports.
+    if t in ('fully_connected', 'full', 'fc', 'mesh', 'switch'):
         return 'fc'
     if t in ('star', 'host', 'host_star', 'host-centric', 'host_centric'):
         return 'star'
@@ -64,6 +65,9 @@ def _reserve_p2p(
 
     if commit:
         return comm.reserve(src, dst, bytes_amount, earliest=earliest, commit=True, tag=tag, extra=extra)
+
+    if cluster.topology == 'switch':
+        return comm.reserve(src, dst, bytes_amount, earliest, commit=False, local_tl=local_tl)
 
     if local_tl is None:
         local_tl = {}
