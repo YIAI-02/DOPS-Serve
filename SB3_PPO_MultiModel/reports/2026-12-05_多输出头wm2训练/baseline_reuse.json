@@ -1,0 +1,24 @@
+{
+  "backend": {
+    "files": 40,
+    "different": []
+  },
+  "dops_sb3/timing": {
+    "files": 4,
+    "different": []
+  },
+  "baseline": {
+    "top_keys": [
+      "environment",
+      "model_shapes",
+      "workloads",
+      "max_refresh_interval",
+      "baselines"
+    ],
+    "count": 432,
+    "workloads_equal": true,
+    "environment_equal": true,
+    "stride_equal": true
+  },
+  "model_shapes_equal": true
+}

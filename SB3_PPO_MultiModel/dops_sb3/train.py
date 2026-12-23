@@ -18,16 +18,25 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback, CallbackList, CheckpointCallback, EvalCallback, EventCallback
 from stable_baselines3.common.logger import configure
 from stable_baselines3.common.monitor import Monitor, ResultsWriter
-from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
 from .env import PlacementEnv
-from .execution import (DECODE_LENGTH, EPISODE_STEPS, OPERATORS, ROOT, SEGMENTS,
+from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
                         ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
+from .model_head_policy import ModelHeadPolicy
 
 
-def write_json(path, data):
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+def write_json(path, data, *, compact=False):
+    path.write_text(json.dumps(data, indent=None if compact else 2, ensure_ascii=False,
+                               separators=(",", ":") if compact else None) + "\n", encoding="utf-8")
+
+
+def service_metrics(env):
+    base = env.unwrapped
+    times, length = base.token_times, base.decode_length
+    return {"prefill_completion_s": times[0], "ttft_s": times[1], "e2e_s": times[-1],
+            "tpot_s": (times[-1] - times[1]) / (length - 1) if length > 1 else None,
+            "output_tokens_per_s": base.workload["batch"] * length / times[-1]}
 
 
 def evaluate_policy(model, env, workload=None):
@@ -46,15 +55,19 @@ def evaluate_policy(model, env, workload=None):
               "speedup": info["speedup"], "actions": actions}
     if operator_rewards:
         result["operator_rewards"] = operator_rewards
+    if env.unwrapped.record_token_times:
+        result.update(service_metrics(env))
     return result
 
 
-def _init_evaluation(policy_path, variant, workloads, normalizations, refresh_cap, reward_normalizations):
+def _init_evaluation(policy_path, variant, workloads, normalizations, refresh_cap, reward_normalizations,
+                     record_token_times, model_heads, policy_class):
     global _eval_policy, _eval_env
     torch.set_num_threads(1)
-    _eval_policy = ActorCriticPolicy.load(policy_path, device="cpu")
+    _eval_policy = policy_class.load(policy_path, device="cpu")
     _eval_env = PlacementEnv(variant=variant, workloads=workloads, normalizations=normalizations,
-                             max_refresh_interval=refresh_cap, reward_normalizations=reward_normalizations)
+                             max_refresh_interval=refresh_cap, reward_normalizations=reward_normalizations,
+                             record_token_times=record_token_times, model_heads=model_heads)
 
 
 def _evaluate_one(workload):
@@ -70,7 +83,7 @@ def evaluate_workloads(model, env, workloads, workers=1):
             with mp.get_context("forkserver").Pool(
                 min(workers, len(workloads)), initializer=_init_evaluation,
                 initargs=(policy_path, base.variant, workloads, base.normalizations, base.max_refresh_interval,
-                          base.reward_normalizations),
+                          base.reward_normalizations, base.record_token_times, base.model_heads, type(model.policy)),
             ) as pool:
                 ordered = sorted(workloads, key=lambda w: w.get("decode_len", DECODE_LENGTH), reverse=True)
                 completed = dict(pool.imap_unordered(_evaluate_one, ordered))
@@ -96,12 +109,20 @@ def baselines(evaluator, normalization_s, random_episodes, seed, prompt_length=6
         "prefill_npu_decode_pim": [[0] * 9] + [[1] * 9] * (segments - 1),
     }
     result = {}
+    workload = {"prefill_len": prompt_length, "batch": batch, "decode_len": decode_length}
+    key = workload_key(workload)
+    env = PlacementEnv(evaluator, variant="C", workloads=[workload], normalizations={key: 1.0},
+                       max_refresh_interval=max_refresh_interval, record_token_times=True)
     for name, plans in fixed.items():
-        latency = full_replay(evaluator, plans, prompt_length, batch, decode_length, max_refresh_interval).now
+        env.reset(options={"workload": workload})
+        for plan in plans:
+            env.step(np.asarray(plan))
+        latency = env.snapshot.now
         if name == "all_npu" and normalization_s is None:
             normalization_s = latency
         result[name] = {"latency_s": latency, "reward": -latency / normalization_s,
-                        "speedup": normalization_s / latency}
+                        "speedup": normalization_s / latency, **service_metrics(env)}
+    env.close()
     if random_episodes:
         rng = np.random.default_rng(seed)
         latencies = [full_replay(evaluator, rng.integers(0, 2, (segments, 9)).tolist(),
@@ -144,8 +165,9 @@ class WorkloadEvalCallback(BaseCallback):
 
     def _on_step(self):
         result = evaluate_workloads(self.model, self.env, self.workloads, self.workers)
-        self.history.append({"timesteps": self.num_timesteps, "complete_episodes": self.parent.complete_episodes, **result})
-        write_json(self.out / "eval/workloads.json", self.history)
+        self.history.append({"timesteps": self.num_timesteps, "training_epochs": self.model._n_updates,
+                             "complete_episodes": self.parent.complete_episodes, **result})
+        write_json(self.out / "eval/workloads.json", self.history, compact=True)
         np.savez(self.out / "eval/evaluations.npz",
                  timesteps=[r["timesteps"] for r in self.history],
                  results=[[v["reward"] for v in r["workloads"].values()] for r in self.history],
@@ -163,9 +185,13 @@ class WorkloadEvalCallback(BaseCallback):
 
 
 class LatencyCallback(BaseCallback):
+    def __init__(self, reward_assignment="operator"):
+        super().__init__()
+        self.reward_assignment = reward_assignment
+
     def _on_step(self):
         for lane, info in enumerate(self.locals["infos"]):
-            if "operator_rewards" in info:
+            if self.reward_assignment == "operator" and "operator_rewards" in info:
                 # SB3 此时尚未 add 当前步。前八行已入库，第九项经 rewards 写入当前行。
                 buffer = self.locals["rollout_buffer"]
                 end = buffer.pos
@@ -183,6 +209,11 @@ class LatencyCallback(BaseCallback):
 def train(args):
     out = ensure_new_output(args.out)
     reward_baseline = getattr(args, "reward_baseline", "all_npu")
+    model_heads = getattr(args, "model_heads", False)
+    if model_heads and reward_baseline != "pd":
+        raise ValueError("Model-head training requires PD reward and timeline normalization")
+    reward_assignment = (getattr(args, "reward_assignment", "operator")
+                         if args.variant in ("A", "B") else "segment")
     timed_job = getattr(args, "slurm_resume", False)
     pointer = out / "resume_next"
     resume_dir = out / pointer.read_text() if timed_job and pointer.exists() else None
@@ -196,8 +227,13 @@ def train(args):
     previous_path = source if continuing else out if resume_dir is not None else None
     if previous_path is not None:
         previous_experiment = json.loads((previous_path / "experiment.json").read_text())
+        if previous_experiment.get("model_heads", False) != model_heads:
+            raise ValueError("Cannot change model-head architecture while continuing or resuming")
         if previous_experiment.get("reward_baseline", "all_npu") != reward_baseline:
             raise ValueError("Cannot change reward baseline while continuing or resuming; start a new run")
+        previous_assignment = previous_experiment.get("reward_assignment", "operator" if args.variant in ("A", "B") else "segment")
+        if previous_assignment != reward_assignment:
+            raise ValueError("Cannot change reward assignment while continuing or resuming; start a new run")
     source_summary = None
     if continuing:
         source = source.resolve()
@@ -273,9 +309,13 @@ def train(args):
     write_json(out / "environment_config.json", environment_config)
     experiment = {
         "variant": args.variant, "seed": args.seed,
+        "model_heads": model_heads, "timeline_baseline": "pd" if model_heads else "all_npu",
         "reward_baseline": reward_baseline,
+        "reward_assignment": reward_assignment, "record_token_times": True,
         "episode_unit": "synchronous batch" if workload_config else "single request",
     }
+    if model_heads:
+        experiment["model_id_order"] = list(MODEL_VARIANTS)
     if known_decode:
         choices_per_segment = 1 if args.variant in ("C", "D") else len(OPERATORS)
         experiment.update(requested_timesteps=config["total_timesteps"], evaluation_interval_steps=config["eval_freq"],
@@ -293,6 +333,8 @@ def train(args):
         train_workloads = workload_config["train"]
         all_workloads = train_workloads + workload_config["heldout"]
         shapes = model_shapes(all_workloads)
+        if model_heads and not shapes:
+            raise ValueError("Model-head training requires model_variant in the workload configuration")
         evaluators = {name: make_evaluator(name) for name in shapes} if shapes else {None: evaluator}
         if shapes:
             write_json(out / "model_shapes.json", shapes)
@@ -311,17 +353,21 @@ def train(args):
         reward_normalization = {key: values[reward_key]["latency_s"] for key, values in comparisons.items()}
         eval_base = PlacementEnv(evaluator, variant=args.variant, workloads=all_workloads, normalizations=normalization,
                                  max_refresh_interval=refresh_cap, evaluators=evaluators,
-                                 reward_normalizations=reward_normalization)
+                                 reward_normalizations=reward_normalization, record_token_times=True,
+                                 model_heads=model_heads)
         make_train_env = partial(PlacementEnv, variant=args.variant, workloads=train_workloads,
                                  normalizations=normalization, max_refresh_interval=refresh_cap,
-                                 checkpoint_episodes=timed_job, reward_normalizations=reward_normalization)
+                                 checkpoint_episodes=timed_job, reward_normalizations=reward_normalization,
+                                 model_heads=model_heads)
         write_json(out / "normalization.json", {"C_by_workload_s": normalization,
                    "source": "cold all_npu full batch for each workload",
-                   "reward_baseline": reward_baseline, "reward_C_by_workload_s": reward_normalization})
+                   "reward_baseline": reward_baseline, "reward_C_by_workload_s": reward_normalization,
+                   "timeline_baseline": "pd" if model_heads else "all_npu",
+                   "timeline_C_by_workload_s": reward_normalization if model_heads else normalization})
     else:
         if reward_baseline != "all_npu":
             raise ValueError("PD reward requires a workload configuration")
-        eval_base = PlacementEnv(evaluator, variant=args.variant)
+        eval_base = PlacementEnv(evaluator, variant=args.variant, record_token_times=True)
         normalization = eval_base.normalization_s
         make_train_env = partial(PlacementEnv, normalization_s=normalization, variant=args.variant)
         comparisons = baselines(evaluator, normalization, 2 if args.smoke else 20, config["seed"])
@@ -334,7 +380,7 @@ def train(args):
     eval_env = Monitor(eval_base, str(out / "eval.monitor.csv"), info_keywords=info_keys,
                        override_existing=state is None and not continuing)
     monitor_path = str(out / "train.monitor.csv")
-    if n_envs == 1:
+    if n_envs == 1 and not timed_job:
         train_env = Monitor(make_train_env(evaluator=evaluator), monitor_path, info_keywords=info_keys)
     else:
         mp.set_forkserver_preload(["stable_baselines3", "dops_sb3.env"])
@@ -367,7 +413,7 @@ def train(args):
             "sampler_seed": sampler_seed, "action_rng": "native PPO.load seed initialization",
         })
     elif state is None:
-        model = PPO("MlpPolicy", train_env, verbose=1, **config)
+        model = PPO(ModelHeadPolicy if model_heads else "MlpPolicy", train_env, verbose=1, **config)
         model.set_logger(configure(str(out), ["stdout", "csv", "tensorboard"]))
     else:
         model = PPO.load(resume_dir / "model.zip", env=train_env, device="cpu", force_reset=False)
@@ -379,7 +425,7 @@ def train(args):
 
     if state is None and not continuing:
         initial = assess(model)
-        write_json(out / "initial_policy.json", initial)
+        write_json(out / "initial_policy.json", initial, compact=True)
         model.save(out / "initial_model")
     else:
         initial = json.loads((out / "initial_policy.json").read_text())
@@ -397,11 +443,11 @@ def train(args):
     periodic.complete_episodes = state["count"] if state is not None else 0
     if continuing:
         periodic.complete_episodes = source_summary["complete_episodes"]
-    callbacks = [LatencyCallback(), periodic]
+    callbacks = [LatencyCallback(reward_assignment), periodic]
     if timed_job:
         from .slurm_resume import RequeueAtDeadline
         # 给当前 rollout、并行评估和安全重排留出时间；实际采样步数跨作业连续累计。
-        deadline = int(os.environ["SLURM_JOB_END_TIME"]) - 6 * 3600
+        deadline = int(os.environ["SLURM_JOB_END_TIME"]) - getattr(args, "requeue_margin_seconds", 6 * 3600)
         callbacks.append(RequeueAtDeadline(out, deadline, previous_wall))
     if model.num_timesteps < total_timesteps:
         model.learn(total_timesteps=total_timesteps - model.num_timesteps, callback=callbacks,
@@ -413,13 +459,17 @@ def train(args):
     training_wall_s = previous_wall + time.perf_counter() - begin
     final = assess(model)
     best_path = out / "best/best_model.zip"
-    best = assess(PPO.load(best_path, device="cpu")) if best_path.exists() else None
+    final_only = getattr(args, "final_only", False)
+    best = assess(PPO.load(best_path, device="cpu")) if best_path.exists() and not final_only else None
     budget_step = ((total_timesteps + n_envs - 1) // n_envs) * n_envs
     budget_path = out / "checkpoints" / f"ppo_{budget_step}_steps.zip"
-    budget = assess(PPO.load(budget_path, device="cpu")) if budget_path.exists() else None
+    budget = assess(PPO.load(budget_path, device="cpu")) if budget_path.exists() and not final_only else None
     summary = {
         "variant": args.variant, "seed": args.seed,
+        "model_heads": model_heads, "timeline_baseline": "pd" if model_heads else "all_npu",
         "reward_baseline": reward_baseline,
+        "reward_assignment": reward_assignment,
+        "final_only": final_only,
         "smoke": args.smoke, "requested_timesteps": total_timesteps,
         "actual_timesteps": model.num_timesteps, "n_envs": n_envs, "budget_checkpoint_step": budget_step,
         "rollouts": model.num_timesteps // rollout_size,
@@ -454,7 +504,7 @@ def train(args):
         completed, unfinished = per_env_completed * n_envs, per_env_unfinished * n_envs
         summary.update(requested_requests=total_timesteps / episode_steps, complete_requests=completed,
                        complete_episodes=completed, unfinished_steps=unfinished)
-    write_json(out / "summary.json", summary)
+    write_json(out / "summary.json", summary, compact=True)
     from .plot import plot_run
     plot_run(out)
     if resume_dir is not None:
@@ -477,8 +527,16 @@ def main():
                         help="Model-conditioned workloads; defaults to the agreed 432-case experiment")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
     parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
-                        help="Reward denominator; observation scaling remains all-NPU")
+                        help="Reward denominator; model-head timelines also use PD, other policies retain all-NPU")
+    parser.add_argument("--model-heads", action="store_true",
+                        help="Three model-routed actor/critic output heads; requires --reward-baseline pd")
+    parser.add_argument("--reward-assignment", choices=("online", "operator"), default="operator",
+                        help="A/B reward assignment; C/D retain their segment rewards")
     parser.add_argument("--slurm-resume", action="store_true", help="Continue the vectorized grid run across Slurm walltime limits")
+    parser.add_argument("--requeue-margin-seconds", type=int, default=6 * 3600,
+                        help="Reserve time for a full rollout, evaluation and checkpoint before the Slurm deadline")
+    parser.add_argument("--final-only", action="store_true",
+                        help="Keep periodic checkpoints but only replay Final after training")
     continuation = parser.add_mutually_exclusive_group()
     continuation.add_argument("--continue-from", type=Path,
                               help="Continue a completed Final and its optimizer in a new output directory")

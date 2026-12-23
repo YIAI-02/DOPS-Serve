@@ -12,11 +12,13 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 
 from .env import PlacementEnv
 from .execution import model_shapes
-from .train import evaluate_policy, evaluate_workloads
+from .train import evaluate_policy, evaluate_workloads, write_json
 
 
 def verify_run(out, workers=1):
     summary = json.loads((out / "summary.json").read_text())
+    experiment = json.loads((out / "experiment.json").read_text())
+    record_token_times = experiment.get("record_token_times", False)
     with (out / "progress.csv").open() as f:
         rows = list(csv.DictReader(f))
     for key in ("train/loss", "train/policy_gradient_loss", "train/value_loss", "train/approx_kl"):
@@ -38,9 +40,12 @@ def verify_run(out, workers=1):
         env = PlacementEnv(variant=summary["variant"], workloads=workloads["train"] + workloads["heldout"],
                            normalizations=summary["normalization_by_workload_s"],
                            reward_normalizations=summary.get("reward_normalization_by_workload_s"),
-                           max_refresh_interval=workloads.get("max_refresh_interval"))
+                           max_refresh_interval=workloads.get("max_refresh_interval"),
+                           record_token_times=record_token_times,
+                           model_heads=experiment.get("model_heads", False))
     else:
-        env = PlacementEnv(normalization_s=summary["normalization_s"], variant=summary.get("variant", "A"))
+        env = PlacementEnv(normalization_s=summary["normalization_s"], variant=summary.get("variant", "A"),
+                           record_token_times=record_token_times)
 
     def assess(model):
         return (evaluate_workloads(model, env, workloads["train"], workers) if workloads else
@@ -77,10 +82,11 @@ def verify_run(out, workers=1):
             assert [r["timesteps"] for r in history] == expected
             assert all(r["workloads"].keys() == restored["workloads"].keys() for r in history)
     env.close()
-    print(json.dumps({"verified": True, "actual_timesteps": final.num_timesteps,
-                      "env_steps_per_s": summary["env_steps_per_s"],
-                      "final_reward": restored["reward"],
-                      "smoke": summary["smoke"]}, indent=2))
+    verification = {"verified": True, "actual_timesteps": final.num_timesteps,
+                    "env_steps_per_s": summary["env_steps_per_s"],
+                    "final_reward": restored["reward"], "smoke": summary["smoke"]}
+    write_json(out / "verification.json", verification)
+    print(json.dumps(verification, indent=2))
 
 
 if __name__ == "__main__":

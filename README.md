@@ -1,9 +1,10 @@
 # DOPS-Serve：PPO 训练与泛化评估
 
-当前训练代码（2026-12-03）：
+## 训练入口
 
-- [三模型共享 PPO](SB3_PPO_MultiModel/README.md)：Qwen 1.8B / 7B / 14B，144 × 3 = 432 工况，包含训练、断点恢复、参考回放和到达场景评估。
-- [单模型 PPO](SB3_PPO/README.md)：保留原单模型训练与 196 工况实验入口。
+- [三模型 PPO](SB3_PPO_MultiModel/README.md) 在 432 个工况上联合训练 Qwen 1.8B、7B 和 14B。每个模型使用独立的动作头和价值头。训练时显式传入 `--model-heads --reward-baseline pd`。
+- [单模型 PPO](SB3_PPO/README.md) 保留原单模型训练与 196 工况实验入口。
+- [One-hot 共享头归档](https://github.com/YIAI-02/DOPS-Serve/tree/archive/onehot-pd-20261206) 保留历史对照实验的代码和配置，供复现时查阅。
 - [Bifocal far-focus 固定备份](https://github.com/YIAI-02/DOPS-Serve/blob/ef272147cdb54aa19113b05a4a6932a13ea5c44a/bifocal_snapshots/2026-12-02_original_far_focus/README.md)：原版 DOPS 调度器、冻结评估源码、参数与实验口径。备份分支为 `backup/bifocal-far-focus-2026-12-03`；当前开发代码见上述训练目录。
 
 以下为 2026-11-23 的 196 工况历史实验结果。
