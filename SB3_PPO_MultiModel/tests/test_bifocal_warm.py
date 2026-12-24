@@ -35,3 +35,17 @@ def test_weight_only_warm_start(method):
             assert result["phases_ms"][step] == pytest.approx((snap.now - before) * 1000, abs=1e-9, rel=0)
         assert list(snap.kv_written_tokens.values()) == [p + d]
         assert result["total_ms"] == pytest.approx((snap.now - start) * 1000, abs=1e-9, rel=0)
+
+
+def test_fixed_plan_reuses_each_cold_segment(monkeypatch):
+    from dops_sb3.bifocal_search import ContinuousBifocal
+
+    runs = batches("C78", 1, 16, 5, 2, keep_plans=True, fixed_plan=True)
+    cold = next(runs)
+    assert [entry["step"] for entry in cold["plans"]] == [0, 1, 5]
+    monkeypatch.setattr(ContinuousBifocal, "schedule", lambda *a, **kw: pytest.fail("热启动发生重排"))
+    warm1, warm2 = runs
+    assert cold["plans"] == warm1["plans"] == warm2["plans"]
+    assert cold["resident_after_B"] == warm1["resident_before_B"] == warm2["resident_before_B"]
+    assert warm1["loads_B"] == warm2["loads_B"] == [0] * 6
+    assert warm1["phases_ms"] == pytest.approx(warm2["phases_ms"], rel=0, abs=1e-9)

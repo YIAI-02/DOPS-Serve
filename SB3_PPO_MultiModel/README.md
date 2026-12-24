@@ -4,23 +4,25 @@
 
 ```bash
 export PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-python -m dops_sb3.bifocal_warm --case 4 128 16 --save-plans --out artifacts/warm_reference
-python -m dops_sb3.bifocal_warm --workers 48 --out artifacts/warm_all
+python -m dops_sb3.bifocal_warm --case 4 128 16 --fixed-plan --save-plans --out artifacts/warm_fixed_reference
+python -m dops_sb3.bifocal_warm --workers 48 --fixed-plan --out artifacts/warm_fixed_all
 python -m pytest -q tests/test_bifocal_warm.py tests/test_atlas16.py tests/test_bifocal_far.py
 ```
 
 - PD 和 C78 在每个工况都使用各自的空缓存开始。每轮运行同样的批大小与长度，上一轮完成后释放全部请求 KV，保留设备权重缓存、模拟时钟和调度器随机数状态。新批次从零长度 KV 开始。单批时延是该批结束时刻减去开始时刻。
-- 原版 C78 使用 [固定参数](configs/bifocal_atlas_scan.json)，每个工况从 seed 0 开始。每批重新安排 Prefill，Decode 每 4 步重排，允许 QK、SV 分开。PD 固定 Prefill 用 NPU、Decode 用四颗 PIM。硬件、单批计算图与计时范围同下。一次性 Prefill，不做混批或分块。
+- 原版 C78 使用 [固定参数](configs/bifocal_atlas_scan.json)，每个工况从 seed 0 开始。第 0 轮安排 Prefill 和每 4 步的 Decode 计划，允许 QK、SV 分开。传入 `--fixed-plan` 后，热启动逐段沿用第 0 轮的物理设备分配和执行顺序，按当前缓存重新计时。省略该选项可复现每批重排的对照实验。PD 固定 Prefill 用 NPU、Decode 用四颗 PIM。硬件、单批计算图与计时范围同下。一次性 Prefill，不做混批或分块。
 - `--warm-rounds` 默认 3。可重复传入 `--case BS P D`。每个工况、每个方法各有一份 JSONL，轮次 0 是冷启动，包含逐步时延、权重加载量与各设备起止驻留字节。`--save-plans` 另存完整计划。全部完成后，`rounds.csv` 逐批列出时延及加载量，`cases.csv` 对比冷启动、每次热启动和热启动均值。降幅为 1 减 C78 时延与 PD 时延之比。
-- BS4、输入 128、Decode 16 的独立逐步回放结果如下，单位为 ms。第 3 列使用每轮原始调度。最后一列单独将第 0 轮计划和执行顺序用于新请求，作为控制实验，不计入 C78 的主结果。
+- BS4、输入 128、Decode 16 的独立逐步回放结果如下，单位为 ms。固定分配的实验使用最后一列。第 3 列单独展示每轮重新调度的结果。筛选热启动参数时只比较第 1 至 3 轮的平均时延。
 
-| 批次 | PD | C78 | C78 沿用冷启动计划 |
+| 批次 | PD | C78 每批重排 | C78 沿用冷启动计划 |
 |---|---:|---:|---:|
 | 冷启动 | 294.847 | 189.777 | 189.777 |
 | 热启动 1 | 122.245 | 185.916 | 150.415 |
 | 热启动 2 | 122.245 | 184.663 | 150.415 |
 | 热启动 3 | 122.245 | 181.769 | 150.415 |
 | 热启动均值 | 122.245 | 184.116 | 150.415 |
+
+同一参考工况下，分别固定原版 80 个候选各自的第 0 轮计划和顺序。每个候选复跑三批，每批均未重载权重。C35、C36、C37 的设备分配相同，三轮均值并列最快，为 142.565 ms（Prefill 86.106 ms，Decode 56.459 ms），比 PD 慢 16.62%。冷启动最快的 C78 在固定分配热启动中排第 37。这一排名仅适用于本工况、seed 0 和本次扫描的候选集。
 
 ## 2026-12-24 · 原版 Bifocal 与 PD 在 310P3 和四颗 ATLAS 上的对比
 

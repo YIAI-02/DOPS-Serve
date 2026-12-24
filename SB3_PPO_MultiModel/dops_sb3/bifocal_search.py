@@ -97,8 +97,8 @@ def bifocal_evaluator(params, seed, batch, prompt_length, reservation, environme
 
 
 def bifocal_batch(evaluator, snapshot, params, prompt_length, decode_length, budget, refresh_interval,
-                  *, save_plans, record_traffic):
-    """沿用传入快照上的设备时钟和权重，每批从 Prefill 重新调度。"""
+                  *, save_plans, record_traffic, fixed_plans=None):
+    """沿用传入快照上的设备时钟和权重，可按阶段复用第 0 轮的分配。"""
     scheduler, graph = snapshot.scheduler, evaluator.compiler.dag
     phases, plans, phase_stats = [], [], []
     plan = None
@@ -121,8 +121,12 @@ def bifocal_batch(evaluator, snapshot, params, prompt_length, decode_length, bud
                      "decode_amort_alpha": params["amort_alpha"],
                      "decode_amort_rmin": 1, "decode_amort_reuse_prob": 1.0})
         if step == 0 or token % refresh_interval == 0:
-            schedule = scheduler.schedule(graph, phase)
-            plan = scheduler.export_fixed_plan(schedule)
+            if fixed_plans is None:
+                schedule = scheduler.schedule(graph, phase)
+                plan = scheduler.export_fixed_plan(schedule)
+            else:
+                plan = fixed_plans[step]
+                schedule = scheduler.schedule_with_plan(graph, phase, plan)
             if save_plans:
                 plans.append({"step": step, "plan": plan})
         else:

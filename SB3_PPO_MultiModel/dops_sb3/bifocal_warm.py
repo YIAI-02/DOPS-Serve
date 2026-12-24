@@ -21,7 +21,7 @@ PARAMS = json.loads((ROOT / "configs/bifocal_atlas_scan.json").read_text())["C78
 GRID = list(product([1, 2, 4, 8, 16], [16, 32, 64, 128, 256, 512, 1024, 2048], [16, 32, 64, 128, 256, 512]))
 
 
-def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False):
+def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fixed_plan=False):
     if method == "PD":
         evaluator = make_evaluator(environment=ENV, workload=dict(batch=batch, prefill_len=prompt, decode_len=decode))
     elif method == "C78":
@@ -30,6 +30,7 @@ def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False):
         raise ValueError(method)
     snapshot = cold_snapshot(evaluator, prompt, batch, decode)
     scheduler = snapshot.scheduler
+    cold_plans = None
     for index in range(warm_rounds + 1):
         start = snapshot.now
         before = {dev: c.used for dev, c in scheduler.buffer.device_cache.items()}
@@ -37,8 +38,13 @@ def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False):
             times, plans, stats = pd_batch(evaluator, snapshot, prompt, decode)
         else:
             scheduler.clear_decode_context()
-            times, plans, stats = bifocal_batch(evaluator, snapshot, PARAMS, prompt, decode, decode, 4,
-                                                save_plans=keep_plans, record_traffic=True)
+            save_cold = fixed_plan and index == 0
+            times, plans, stats = bifocal_batch(
+                evaluator, snapshot, PARAMS, prompt, decode, decode, 4,
+                save_plans=keep_plans or save_cold, record_traffic=True, fixed_plans=cold_plans)
+            if save_cold:
+                # 固定每个阶段的设备与执行顺序，实际耗时仍由当前批次的缓存状态决定。
+                cold_plans = {entry["step"]: entry["plan"] for entry in plans}
         weights = [s["bytes_by_transfer"].get("weight_load", 0) for s in stats]
         duration = (snapshot.now - start) * 1000
         assert math.isclose(duration, sum(times), abs_tol=1e-8, rel_tol=0)
@@ -61,12 +67,12 @@ def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False):
         yield row
 
 
-def run_case(out, method, case, warm_rounds, save_plans=False):
+def run_case(out, method, case, warm_rounds, save_plans=False, fixed_plan=False):
     b, p, d = case
     name = f"b{b}_p{p}_d{d}_{method}"
     begin = time.monotonic()
     with (out / (name + ".jsonl")).open("x") as log:
-        for row in batches(method, b, p, d, warm_rounds, keep_plans=save_plans):
+        for row in batches(method, b, p, d, warm_rounds, keep_plans=save_plans, fixed_plan=fixed_plan):
             if save_plans:
                 with gzip.open(out / f"{name}_r{row['round']}.json.gz", "wt") as stream:
                     json.dump(row.pop("plans"), stream)
@@ -76,9 +82,9 @@ def run_case(out, method, case, warm_rounds, save_plans=False):
     return name
 
 
-def run_pair(out, case, warm_rounds, save_plans):
+def run_pair(out, case, warm_rounds, save_plans, fixed_plan=False):
     for method in ("PD", "C78"):
-        run_case(out, method, case, warm_rounds, save_plans)
+        run_case(out, method, case, warm_rounds, save_plans, fixed_plan)
     return case
 
 
@@ -126,6 +132,7 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--warm-rounds", type=int, default=3)
     parser.add_argument("--save-plans", action="store_true", help="另存每轮完整计划")
+    parser.add_argument("--fixed-plan", action="store_true", help="热启动沿用第 0 轮的分阶段分配和执行顺序")
     parser.add_argument("--case", type=int, nargs=3, metavar=("BS", "P", "D"), action="append")
     args = parser.parse_args()
     if os.getenv("PYTHONHASHSEED") != "0":
@@ -138,10 +145,10 @@ def main():
     out = ensure_new_output(args.out)
     out.mkdir(parents=True, exist_ok=False)
     spec = dict(cases=cases, params=PARAMS, seed=0, refresh_interval=4, warm_rounds=args.warm_rounds,
-                environment=json.loads((ROOT / ENV).read_text()))
+                fixed_plan=args.fixed_plan, environment=json.loads((ROOT / ENV).read_text()))
     (out / "spec.json").write_text(json.dumps(spec, indent=2))
     with ProcessPoolExecutor(args.workers) as pool:
-        jobs = [pool.submit(run_pair, out, case, args.warm_rounds, args.save_plans) for case in cases]
+        jobs = [pool.submit(run_pair, out, case, args.warm_rounds, args.save_plans, args.fixed_plan) for case in cases]
         for i, job in enumerate(as_completed(jobs), 1):
             print("completed", i, len(cases), job.result(), flush=True)
     write_tables(out, cases, args.warm_rounds)
