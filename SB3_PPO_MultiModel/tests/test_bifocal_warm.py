@@ -49,3 +49,41 @@ def test_fixed_plan_reuses_each_cold_segment(monkeypatch):
     assert cold["resident_after_B"] == warm1["resident_before_B"] == warm2["resident_before_B"]
     assert warm1["loads_B"] == warm2["loads_B"] == [0] * 6
     assert warm1["phases_ms"] == pytest.approx(warm2["phases_ms"], rel=0, abs=1e-9)
+
+
+def test_rank_uses_only_three_fixed_warm_rounds(tmp_path, monkeypatch):
+    from dops_sb3 import bifocal_warm_search as scan
+
+    def fake(method, *args, fixed_plan, keep_plans, params):
+        assert args == (4, 128, 16, 3) and fixed_plan and keep_plans
+        totals = [10, 30, 30, 30] if method == "PD" else [200, 18, 24, 21]
+        for i, t in enumerate(totals):
+            yield dict(round=i, plans=[{"step": 0}], resident_before_B={"PIM0": int(i > 0)},
+                       resident_after_B={"PIM0": 1}, total_ms=t, prefill_ms=2, decode_ms=t - 2,
+                       prefill_weight_B=int(i == 0), decode_weight_B=0)
+
+    monkeypatch.setattr(scan, "batches", fake)
+    records = {k: scan.measure(tmp_path, (4, 128, 16), k, params)
+               for k, params in [("PD", None), ("X", scan.PARAMS)]}
+    best = scan.rank(records)[0]
+    assert best["name"] == "X" and best["cold_ms"] == 200
+    assert best["warm_mean_ms"] == 21 and best["warm_weight_B"] == 0
+    assert best["speedup_vs_PD"] == pytest.approx(30 / 21)
+    assert best["reduction_vs_PD_pct"] == pytest.approx(30)
+
+
+def test_fixed_scan_passes_the_candidate_to_the_original_scheduler(tmp_path):
+    import gzip
+    import json
+    from dops_sb3.bifocal_search import run_trial
+    from dops_sb3.bifocal_warm_search import PARAMS, measure
+
+    params = dict(PARAMS, gamma=0, eta=0.7, amort_alpha=24)
+    measure(tmp_path, (1, 16, 2), "X", params)
+    with gzip.open(tmp_path / "X.json.gz", "rt") as f:
+        saved = json.load(f)
+    original = run_trial(params, 0, save_plans=True, prompt_length=16, batch=1,
+                         decode_length=2, refresh_interval=4, environment=ENV)
+    assert saved["plans"] == json.loads(json.dumps(original["plans"]))
+    assert saved["rounds"][0]["phases_ms"] == pytest.approx(original["phases_ms"], rel=0, abs=1e-9)
+    assert all(sum(r["loads_B"]) == 0 for r in saved["rounds"][1:])

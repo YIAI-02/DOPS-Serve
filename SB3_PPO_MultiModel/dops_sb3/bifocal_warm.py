@@ -21,11 +21,11 @@ PARAMS = json.loads((ROOT / "configs/bifocal_atlas_scan.json").read_text())["C78
 GRID = list(product([1, 2, 4, 8, 16], [16, 32, 64, 128, 256, 512, 1024, 2048], [16, 32, 64, 128, 256, 512]))
 
 
-def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fixed_plan=False):
+def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fixed_plan=False, params=PARAMS):
     if method == "PD":
         evaluator = make_evaluator(environment=ENV, workload=dict(batch=batch, prefill_len=prompt, decode_len=decode))
-    elif method == "C78":
-        evaluator = bifocal_evaluator(PARAMS, 0, batch, prompt, decode, ENV)
+    elif method in ("C78", "Bifocal"):
+        evaluator = bifocal_evaluator(params, 0, batch, prompt, decode, ENV)
     else:
         raise ValueError(method)
     snapshot = cold_snapshot(evaluator, prompt, batch, decode)
@@ -40,7 +40,7 @@ def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fix
             scheduler.clear_decode_context()
             save_cold = fixed_plan and index == 0
             times, plans, stats = bifocal_batch(
-                evaluator, snapshot, PARAMS, prompt, decode, decode, 4,
+                evaluator, snapshot, params, prompt, decode, decode, 4,
                 save_plans=keep_plans or save_cold, record_traffic=True, fixed_plans=cold_plans)
             if save_cold:
                 # 固定每个阶段的设备与执行顺序，实际耗时仍由当前批次的缓存状态决定。
