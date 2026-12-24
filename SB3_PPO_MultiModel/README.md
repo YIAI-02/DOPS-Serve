@@ -1,3 +1,27 @@
+## 2026-12-24 · Qwen3-4B 的冷启动与连续三次热启动
+
+在 `SB3_PPO_MultiModel/` 中运行。默认测试 5 个批大小（1、2、4、8、16）、8 个输入长度（16 到 2,048 的 2 次幂）和 6 个 Decode 长度（16 到 512 的 2 次幂），共 240 个工况。输出目录需要是新目录。全量模拟会耗时数小时。
+
+```bash
+export PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m dops_sb3.bifocal_warm --case 4 128 16 --save-plans --out artifacts/warm_reference
+python -m dops_sb3.bifocal_warm --workers 48 --out artifacts/warm_all
+python -m pytest -q tests/test_bifocal_warm.py tests/test_atlas16.py tests/test_bifocal_far.py
+```
+
+- PD 和 C78 在每个工况都使用各自的空缓存开始。每轮运行同样的批大小与长度，上一轮完成后释放全部请求 KV，保留设备权重缓存、模拟时钟和调度器随机数状态。新批次从零长度 KV 开始。单批时延是该批结束时刻减去开始时刻。
+- 原版 C78 使用 [固定参数](configs/bifocal_atlas_scan.json)，每个工况从 seed 0 开始。每批重新安排 Prefill，Decode 每 4 步重排，允许 QK、SV 分开。PD 固定 Prefill 用 NPU、Decode 用四颗 PIM。硬件、单批计算图与计时范围同下。一次性 Prefill，不做混批或分块。
+- `--warm-rounds` 默认 3。可重复传入 `--case BS P D`。每个工况、每个方法各有一份 JSONL，轮次 0 是冷启动，包含逐步时延、权重加载量与各设备起止驻留字节。`--save-plans` 另存完整计划。全部完成后，`rounds.csv` 逐批列出时延及加载量，`cases.csv` 对比冷启动、每次热启动和热启动均值。降幅为 1 减 C78 时延与 PD 时延之比。
+- BS4、输入 128、Decode 16 的独立逐步回放结果如下，单位为 ms。第 3 列使用每轮原始调度。最后一列单独将第 0 轮计划和执行顺序用于新请求，作为控制实验，不计入 C78 的主结果。
+
+| 批次 | PD | C78 | C78 沿用冷启动计划 |
+|---|---:|---:|---:|
+| 冷启动 | 294.847 | 189.777 | 189.777 |
+| 热启动 1 | 122.245 | 185.916 | 150.415 |
+| 热启动 2 | 122.245 | 184.663 | 150.415 |
+| 热启动 3 | 122.245 | 181.769 | 150.415 |
+| 热启动均值 | 122.245 | 184.116 | 150.415 |
+
 ## 2026-12-24 · 原版 Bifocal 与 PD 在 310P3 和四颗 ATLAS 上的对比
 
 Qwen3-4B FP16，TP4，BS4，每请求输入 128 token，随后 16 步 Decode。以同批冷启动模拟总时延排序。原版调度器使用 DOPS 的设备选择、前瞻、权重复用和摊销公式，直接执行其拓扑序和逐节点分配。此次没有执行九位表决。此前 410.048 ms 来自改过前瞻的实验，不参与本次比较。

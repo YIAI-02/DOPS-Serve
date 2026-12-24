@@ -16,10 +16,8 @@ from .execution import (OPERATORS, ROOT, SharedPlacement, cold_snapshot, ensure_
                         make_evaluator, request_shape)
 
 
-def pd_trial(env, batch, prompt, decode):
-    evaluator = make_evaluator(environment=env, workload=dict(batch=batch, prefill_len=prompt, decode_len=decode))
+def pd_batch(evaluator, snapshot, prompt, decode):
     shared = SharedPlacement(evaluator)
-    snapshot = cold_snapshot(evaluator, prompt, batch, decode)
     # 沿用 train.baselines 的 prefill_npu_decode_pim，KV 和缓存跨阶段保留。
     plans = [{"step": i, "plan": shared.plan([i] * len(OPERATORS))} for i in (0, 1)]
     times, stats = [], []
@@ -32,6 +30,13 @@ def pd_trial(env, batch, prompt, decode):
         for event in result.comm_events:
             traffic[event["tag"]] += event["bytes"]
         stats.append(dict(step=step, bytes_by_transfer=dict(traffic), peak_bytes=result.peak_runtime_bytes))
+    return times, plans, stats
+
+
+def pd_trial(env, batch, prompt, decode):
+    evaluator = make_evaluator(environment=env, workload=dict(batch=batch, prefill_len=prompt, decode_len=decode))
+    snapshot = cold_snapshot(evaluator, prompt, batch, decode)
+    times, plans, stats = pd_batch(evaluator, snapshot, prompt, decode)
     return dict(method="prefill_npu_decode_pim", model_variant=evaluator.config["model_variant"],
                 environment=str(env), batch=batch, prompt_length=prompt, decode_length=decode,
                 total_ms=snapshot.now * 1000, prefill_ms=times[0], decode_ms=sum(times[1:]),

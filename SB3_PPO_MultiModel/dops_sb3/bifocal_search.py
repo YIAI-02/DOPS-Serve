@@ -78,20 +78,7 @@ def key(params):
     return tuple(sorted(params.items()))
 
 
-def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, batch=1,
-              decode_length=DECODE_LENGTH, save_profiles=True, model_variant=None,
-              max_refresh_interval=None, refresh_interval=REFRESH_TOKENS,
-              reserved_decode_tokens=None, score_decode_budget=None, environment=None):
-    """运行备份原版：KV 预留、评分预算、刷新间隔分别传入，不替换原评分公式。"""
-    begin = time.perf_counter()
-    if params.get("far_mode", "original") not in ("original", "legacy"):
-        raise ValueError("当前入口已恢复原版 Bifocal；新版 far 参数请使用 preserved 中的历史实现")
-    reservation = decode_length if reserved_decode_tokens is None else reserved_decode_tokens
-    budget = decode_length if score_decode_budget is None else score_decode_budget
-    if reservation < decode_length or budget < decode_length:
-        raise ValueError("KV 预留和评分预算均不能小于实际 decode 长度")
-    if refresh_interval < 1 or (max_refresh_interval is not None and refresh_interval > max_refresh_interval):
-        raise ValueError("refresh_interval 必须在允许的刷新上限内")
+def bifocal_evaluator(params, seed, batch, prompt_length, reservation, environment, model_variant=None):
     # 后端通过 from-import 读取常量；同一 worker 的每次试验都更新实际使用的模块。
     for module in (config, scheduler_common, scheduler_bifocal):
         module.SCHED_JOINT_LK_ENABLE = True
@@ -106,7 +93,12 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
     scheduler.reset_state()
     scheduler.set_storage_format_map(dict(base.storage_fmt_map))
     evaluator.initial.scheduler = scheduler
-    snapshot = cold_snapshot(evaluator, prompt_length, batch, reservation)
+    return evaluator
+
+
+def bifocal_batch(evaluator, snapshot, params, prompt_length, decode_length, budget, refresh_interval,
+                  *, save_plans, record_traffic):
+    """沿用传入快照上的设备时钟和权重，每批从 Prefill 重新调度。"""
     scheduler, graph = snapshot.scheduler, evaluator.compiler.dag
     phases, plans, phase_stats = [], [], []
     plan = None
@@ -138,7 +130,7 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
         end = max(snapshot.now, scheduler.makespan(schedule),
                   *scheduler.avail.values(), *scheduler.comm.timeline_end.values())
         assert all(task.start >= snapshot.now - 1e-14 for task in schedule)
-        if environment and save_plans:
+        if record_traffic:
             traffic = Counter()
             for event in scheduler.stats.comm_events:
                 traffic[event["tag"]] += event["bytes"]
@@ -149,6 +141,29 @@ def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, ba
         for request in shapes:
             snapshot.kv_written_tokens[request.request_id] += request.query_len
         scheduler.reset_state(clear_caches=False)
+    return phases, plans, phase_stats
+
+
+def run_trial(params, seed, save_plans=False, *, prompt_length=PROMPT_LENGTH, batch=1,
+              decode_length=DECODE_LENGTH, save_profiles=True, model_variant=None,
+              max_refresh_interval=None, refresh_interval=REFRESH_TOKENS,
+              reserved_decode_tokens=None, score_decode_budget=None, environment=None):
+    """运行备份原版：KV 预留、评分预算、刷新间隔分别传入，不替换原评分公式。"""
+    begin = time.perf_counter()
+    if params.get("far_mode", "original") not in ("original", "legacy"):
+        raise ValueError("当前入口已恢复原版 Bifocal；新版 far 参数请使用 preserved 中的历史实现")
+    reservation = decode_length if reserved_decode_tokens is None else reserved_decode_tokens
+    budget = decode_length if score_decode_budget is None else score_decode_budget
+    if reservation < decode_length or budget < decode_length:
+        raise ValueError("KV 预留和评分预算均不能小于实际 decode 长度")
+    if refresh_interval < 1 or (max_refresh_interval is not None and refresh_interval > max_refresh_interval):
+        raise ValueError("refresh_interval 必须在允许的刷新上限内")
+    evaluator = bifocal_evaluator(params, seed, batch, prompt_length, reservation, environment, model_variant)
+    snapshot = cold_snapshot(evaluator, prompt_length, batch, reservation)
+    scheduler = snapshot.scheduler
+    phases, plans, phase_stats = bifocal_batch(
+        evaluator, snapshot, params, prompt_length, decode_length, budget, refresh_interval,
+        save_plans=save_plans, record_traffic=environment and save_plans)
     result = {"method": "bifocal_original", "prompt_length": prompt_length, "batch": batch,
               "decode_length": decode_length, "params": dict(params), "seed": seed,
               "total_ms": snapshot.now * 1000, "prefill_ms": phases[0],
