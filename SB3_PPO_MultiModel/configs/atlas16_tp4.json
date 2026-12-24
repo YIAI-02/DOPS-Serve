@@ -7,8 +7,6 @@
   "decode_len": 16,
   "tp_qkv": 4,
   "tp_ffn": 4,
-  "pin_tp_shards": true,
-  "qk_sv_same_device": true,
   "kv_block_tokens": 16,
   "npu_backend": "fast",
   "pim_fast_mode": true,

@@ -1,44 +1,64 @@
-## 2026-12-23 · Qwen3-4B 在 310P3 和四颗 ATLAS 上的 Bifocal 分配
+## 2026-12-24 · 原版 Bifocal 与 PD 在 310P3 和四颗 ATLAS 上的对比
 
-在 `SB3_PPO_MultiModel/` 里执行以下命令。输出目录须为新目录，原来的 `configs/environment.json` 和 PPO 入口保持不变。
+Qwen3-4B FP16，TP4，BS4，每请求输入 128 token，随后 16 步 Decode。以同批冷启动模拟总时延排序。原版调度器使用 DOPS 的设备选择、前瞻、权重复用和摊销公式，直接执行其拓扑序和逐节点分配。此次没有执行九位表决。此前 410.048 ms 来自改过前瞻的实验，不参与本次比较。
+
+| 方案 | Prefill ms | 首步 Decode ms | 其余 15 步 ms | 合计 ms | PD / 方案 | 较 PD 时延降幅 |
+|---|---:|---:|---:|---:|---:|---:|
+| PD | 128.429 | 118.113 | 48.305 | 294.847 | 1.000× | 0 |
+| 原版候选集，DOPS 源码缺省 C64 | 127.274 | 30.135 | 304.338 | 461.747 | 0.639× | −56.61% |
+| 原版候选集，DOPS-Serve 参考 C00 | 130.284 | 40.213 | 240.201 | 410.697 | 0.718× | −39.29% |
+| 原版候选集，扫描最快 C78 | 133.766 | 3.572 | 52.439 | 189.777 | 1.554× | 35.64% |
+| 固定 TP4 分片，DOPS-Serve 参考 C00 | 130.284 | 29.067 | 279.000 | 438.351 | 0.673× | −48.67% |
+| 固定 TP4 分片，扫描并列最快 C35 | 133.666 | 3.216 | 48.268 | 185.151 | 1.592× | 37.20% |
+
+**如何选用结果**
+
+主结果采用原版候选集。硬件配置和扫描命令默认都允许 QK、SV 分开运行。表中“固定 TP4 分片”是额外对照，同时打开了分片绑定和同设备限制，不能据此推断单独绑定 QK/SV 的影响。
+
+- 原版候选集保留原始 KV 局部性，解除上次实验附加的分片和 QK/SV 同设备限制。C78 在 Prefill 有 25/144 个层与分片组合分开执行 QK 和 SV。其 Decode 期间从 Host 加载 9,175,040 字节权重。
+- 固定分片时，分片 j 可选 NPU 或 PIM j，QK、Softmax、SV 在同一设备。C35 的每层每片都在 Prefill 将 Q、K、V、O、W1、W3、W2 放在对应 PIM，QK、Softmax、SV 放在 NPU。Decode 的九类主算子全在对应 PIM，无权重重载。此结果仍按 DOPS 算子图计时。
+- PD 沿用 `train.baselines` 的 `prefill_npu_decode_pim`，Prefill 主算子全在 NPU，Decode 主算子全在 PIM。首步 Decode 再次从 Host 加载 7,266,631,680 字节矩阵权重。C35 的首步节省 114.896 ms，Prefill 多用 5.237 ms，之后 15 步合计仅节省 0.037 ms。冷启动收益不能直接套到权重预驻留的服务。
+- 各组使用相同的 [80 组参数](configs/bifocal_atlas_scan.json)，各有 52 组快于 PD。前 32 组粗扫，后 48 组细扫及补充缺省值。按 seed 0 选参，同值按编号取首项。C35、C36、C37、C41、C42、C43、C60、C61 并列。固定参数复测 seed 0–4，C78 平均 190.158 ms，C35 五次均为 185.151 ms。扫描最小值只适用于本次参数集合和工况。
+- 本次另行独立回放全部 160 份 Bifocal 和两份 PD 计划，共 2,754 个阶段。回放总时延与原始记录最大差值为 0 ms，逐步核对容差为 1e-9 ms。
+
+| 编号 | h | gamma | lambda | plan_hint_max | eta | amort_alpha |
+|---|---:|---:|---:|---:|---:|---:|
+| C64 · DOPS config.py | 3 | 0 | 0 | 3 | 0.1 | 1 |
+| C00 · bifocal_reference.json | 2 | 0.5 | 0.25 | 3 | 0.1 | 1 |
+| C78 | 2 | 0.05 | 0.25 | 3 | 1.25 | 0.75 |
+| C35 | 2 | 0.05 | 0.25 | 3 | 3 | 1 |
+
+### 固定参数换负载
+
+下表均为 seed 0，各工况从空缓存开始。只更改 BS、输入长度或 Decode 步数，C78 与 C35 不重新选参。输入 512 是 DOPS 一次性 Prefill 的压力测试，超出 Het-Infer 默认每请求 128 token 的分块上限。
+
+| BS | 输入 | Decode | PD ms | C78 ms | C78 降幅 | C35 ms | C35 降幅 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 128 | 16 | 283.493 | 177.283 | 37.46% | 167.781 | 40.82% |
+| 4 | 32 | 16 | 284.646 | 178.710 | 37.22% | 169.266 | 40.53% |
+| 4 | 128 | 4 | 256.200 | 147.861 | 42.29% | 146.533 | 42.81% |
+| 4 | 128 | 16 | 294.847 | 189.777 | 35.64% | 185.151 | 37.20% |
+| 4 | 128 | 32 | 346.418 | 245.786 | 29.05% | 236.683 | 31.68% |
+| 4 | 512 | 16 | 456.437 | 385.531 | 15.53% | 367.841 | 19.41% |
+
+### 复现
+
+在 `SB3_PPO_MultiModel/` 中执行，输出目录须为新目录。两条命令各扫描 80 组。快速复测可分别追加 `--select C00 C64 C78` 或 `--select C35`，PD 始终一起跑。可用 `--batch`、`--prompt-length`、`--decode-length`、`--refresh-interval`、`--seed` 改工况。
 
 ```bash
-PYTHONHASHSEED=0 python -m dops_sb3.bifocal_search \
-  --params configs/bifocal_reference.json --environment configs/atlas16_tp4.json \
-  --project-shared --out artifacts/qwen3_4b_bs4_p128_d16
+export PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+python -m dops_sb3.bifocal_pd --workers 4 --out artifacts/atlas_original
+python -m dops_sb3.bifocal_pd --workers 4 --pin-tp-shards --qk-sv-same-device --out artifacts/atlas_fixed
+python -m pytest -q tests/test_atlas16.py tests/test_bifocal_far.py
 ```
 
-[独立环境](configs/atlas16_tp4.json) 默认 BS4，每请求 128 个输入 token，随后 16 次单 token Decode。可用 `--batch`、`--prompt-length`、`--decode-length`、`--refresh-interval` 覆盖。原版评分使用声明的 Decode 长度，默认每 4 步重排。权重从 Host 按需加载，同批各步保留缓存。
+`ranking.csv` 给出分段耗时、权重字节、加速比和降幅。`placement.csv` 展开最快方案各段的层号、分片号和九类主算子设备，step 为该段起点。每个 `*.json.gz` 包含完整计划和逐步计时。`verified.json` 保存 PD、首项和最快项的逐步独立回放结果。加速比为 PD 总时延除以方案总时延，降幅为 1 减去其倒数。
 
-| 设备 | FP16 峰值 | 本地带宽 | 单设备容量 |
-|---|---:|---:|---:|
-| Ascend 310P3 × 1 | 70 TFLOP/s | 204 GB/s | 44,278 MiB |
-| ATLAS 16ch × 4 | 15.36 TFLOP/s | 1,024 GB/s | 8 GiB |
+### 模拟口径
 
-- 新硬件配置显式指定十进制 GB/s 和物理容量全额可用。Switch 按源 TX 和目标 RX 计争用，全双工，每次传输用时为 2 μs 加字节数除以 64,000 的微秒数。每颗 PIM 有独立时钟、缓存和端口。
-- [Qwen3-4B](backend/configs/qwen_4b_shape.json) 的头维为 128。每层四分片，各有 8 个 Q 头、2 个 KV 头和 2,432 个 FFN 中间通道。Bifocal 可逐层逐分片选择 NPU 或对应 PIM，同一分片的 QK、Softmax 和 SV 同设备。O、W2 由实际参与设备做 Ring AllReduce。共享输入可在同一目标复用。
-- 使用 DOPS fast/fast 峰值解析计时，不套用 910B 和 AIM 利用率曲线，不计额外内核启动开销。保留 DOPS 的权重加载重叠设置以及按头固定在 PIM 的 KV 策略，每请求按 16 token 向上取整预留，按有效长度读取。此处未实现混批、双端 KV 增量同步或 ATLAS 周期仿真。
-- 计算图覆盖 36 层、每次前向 2,088 个节点、7,266,631,680 字节矩阵权重，不含词嵌入、LM Head、采样或搜索墙钟。所有结果仅为这一固定批次的模拟值。
+[硬件配置](configs/atlas16_tp4.json) 使用一颗 310P3（70 TFLOP/s，204 GB/s，44,278 MiB）和四颗独立 ATLAS 16ch（每颗 15.36 TFLOP/s，1,024 GB/s，8 GiB）。Switch 每端口每方向 64 GB/s，每次传输启动 2 μs，按源 TX 与目标 RX 计争用。权重从 Host 按需加载，同批各步保留缓存，沿用 DOPS 的计算与加载重叠系数。KV 按头分配在四颗 PIM，每请求按 16 token 块预留。声明 Decode 长度用于原版摊销评分，每 4 步重排。
 
-### 原生分片结果
-
-`result.json` 保存完整调度顺序、设备、逐步时延、分类通信字节和峰值内存。独立回放逐步核对时延。`placement.csv` 每行是一组层号与分片号，均从 0 开始。下表为每类主算子放到 PIM 的分片数，每列分母为 36 × 4 = 144，其余分片在 NPU。
-
-| step | Q | K | V | QK | SV | O | W1 | W3 | W2 | 整段 ms |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 0 · Prefill | 0 | 35 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 130.497 |
-| 1–4 | 71 | 36 | 71 | 144 | 144 | 36 | 72 | 36 | 36 | 111.882 |
-| 5–8 | 71 | 71 | 73 | 144 | 144 | 108 | 108 | 72 | 72 | 76.695 |
-| 9–12 | 106 | 106 | 108 | 144 | 144 | 109 | 144 | 72 | 108 | 54.535 |
-| 13–16 | 108 | 107 | 142 | 144 | 144 | 143 | 144 | 108 | 108 | 36.439 |
-
-seed 0 下，Prefill 为 130.497 ms，16 次 Decode 共 279.551 ms，合计 410.048 ms。
-
-可选的 `--project-shared` 另存 `shared.json`。按上表列顺序，每类算子多数表决，平票延续上一段，初值为 NPU。0 表示 NPU，1 表示四颗 PIM 共同执行。五段依次为 `000000000`、`000110000`、`001111100`、`111111101`、`111111111`。这组派生动作按 DOPS SharedPlacement 的固定拓扑序及辅助算子规则重新冷启动回放，合计 510.318 ms。它会改变分片归属和执行顺序，差值不能单独归因于共享动作约束。
-
-```bash
-PYTHONHASHSEED=0 python -m pytest -q tests/test_atlas16.py tests/test_bifocal_far.py
-```
+[模型图](backend/configs/qwen_4b_shape.json) 包含 36 层，每次前向 2,088 个节点，头维 128，每片 8 个 Q 头、2 个 KV 头、2,432 个 FFN 中间通道。O 和 W2 按实际参与设备做 Ring AllReduce。DOPS fast/fast 使用峰值解析模型，未计词嵌入、LM Head、采样、额外内核启动或搜索墙钟。未执行混批、双端 KV 增量同步、ATLAS 周期仿真或实机测量。
 
 ## 2026-12-06：恢复备份原版 Bifocal
 

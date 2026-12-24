@@ -197,7 +197,8 @@ def export_tp_placement(result, out, *, project_shared=False):
     evaluator = make_evaluator(result["model_variant"], environment=result["environment"],
                                workload=dict(batch=batch, prefill_len=prompt, decode_len=reservation))
     npu, *pims = evaluator.compiler.devices
-    count = evaluator.shape.layer_num * len(pims)
+    shards = evaluator.config["tp_qkv_effective"]
+    count = evaluator.shape.layer_num * shards
     segments = {}
     with (out / "placement.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
@@ -206,12 +207,15 @@ def export_tp_placement(result, out, *, project_shared=False):
             mapping = entry["plan"]["device_by_node"]
             votes = Counter()
             for layer in range(evaluator.shape.layer_num):
-                for shard, pim in enumerate(pims):
+                for shard in range(shards):
                     devices = [mapping[f"L{layer}_{op}_s{shard}"] for op in OPERATORS]
-                    assert all(dev in (npu, pim) for dev in devices)
+                    allowed = (npu, pims[shard]) if evaluator.config.get("pin_tp_shards") else evaluator.compiler.devices
+                    assert all(dev in allowed for dev in devices)
                     writer.writerow([entry["step"], layer, shard, *("NPU" if d == npu else d for d in devices)])
-                    votes.update(op for op, d in zip(OPERATORS, devices) if d == pim)
-            segments[entry["step"]] = [votes[op] for op in OPERATORS]
+                    if project_shared:
+                        votes.update(op for op, d in zip(OPERATORS, devices) if d in pims)
+            if project_shared:
+                segments[entry["step"]] = [votes[op] for op in OPERATORS]
     if not project_shared:
         return
 
@@ -341,7 +345,7 @@ def main():
                            reserved_decode_tokens=args.reserved_decode_tokens, score_decode_budget=args.score_decode_budget)
         result["independent_replay_ms"] = verify_replay(result)
         (args.out / "result.json").write_text(json.dumps(result, indent=2))
-        if cfg.get("pin_tp_shards"):
+        if cfg.get("tp_qkv", 1) > 1 and cfg["tp_qkv"] == cfg.get("tp_ffn"):
             export_tp_placement(result, args.out, project_shared=args.project_shared)
         print(json.dumps({k: v for k, v in result.items() if k not in ("plans", "phases_ms", "phase_stats", "future_profiles")}))
         return
