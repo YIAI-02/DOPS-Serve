@@ -4,10 +4,11 @@ import pytest
 from dops_sb3.bifocal_search import run_trial, verify_replay
 from dops_sb3.execution import ROOT
 
-EXPECTED = {'1.8b': 93.76161243417, '7b': 469.82756414656734, '14b': 633.2894562499341}
+# 用简化前的计时器固定上下限及带宽利用率为 90%，启动为 5/10 µs，逐 token 回放核对。
+EXPECTED = {'1.8b': 284.2184497483176, '7b': 633.7606700992033, '14b': 919.342139003504}
 
 @pytest.mark.parametrize("model", EXPECTED)
-def test_original_backup_numerical_reproduction(model):
+def test_original_bifocal_fixed_timing(model):
     params = json.loads((ROOT / "configs/bifocal.json").read_text())
     result = run_trial(params, 0, save_plans=True, model_variant=model,
                        prompt_length=64, batch=1, decode_length=64, refresh_interval=4)

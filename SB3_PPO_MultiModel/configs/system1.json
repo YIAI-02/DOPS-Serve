@@ -9,34 +9,8 @@
   "tp_ffn": 4,
   "kv_block_tokens": 16,
   "fast_model": {
-    "npu": {
-      "min_util": 0.5,
-      "max_util": 0.8,
-      "flops_low": 50000000.0,
-      "flops_high": 5000000000000.0,
-      "knee_flops": 10000000000.0,
-      "slope": 3,
-      "launch_us": 4,
-      "prefill_scale": 0.5,
-      "by_op_us": {
-        "LN": 3,
-        "Softmax": 0.25,
-        "SwiGLU": 3,
-        "Add": 3
-      },
-      "bw_util": 1.0
-    },
-    "pim": {
-      "min_util": 0.3,
-      "max_util": 0.4,
-      "flops_low": 50000000.0,
-      "flops_high": 5000000000000.0,
-      "knee_flops": 150000000.0,
-      "slope": 3,
-      "launch_us": 1,
-      "prefill_scale": 1,
-      "bw_util": 1.0
-    }
+    "utilization": 0.9,
+    "launch_us": {"npu": 5, "pim": 10}
   },
   "npu_backend": "fast",
   "pim_fast_mode": true,

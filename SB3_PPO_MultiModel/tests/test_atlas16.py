@@ -29,12 +29,13 @@ def test_shape_and_devices(atlas):
     assert nodes["L0_FFN_W1_s3"].attrs["ffn_dim"] == 2432
     for name in atlas.compiler.devices:
         d = s.cluster.devices[name]
-        assert s.cost.effective_tflops(1e8, d) == (70 if name == npu else 15.36)
+        assert d.tflops == (70 if name == npu else 15.36)
+        assert s.cost.effective_tflops(1e8, d) == pytest.approx(.9 * d.tflops)
         assert s.buffer.pim_state[name].limit_bytes == (44278 * 2**20 if name == npu else 8 * 2**30)
         if name == npu:
-            assert s.cost.mem_time(204_000_000, d) == pytest.approx(0.001)
+            assert s.cost.mem_time(204_000_000, d) == pytest.approx(0.001 / .9)
         else:
-            assert s.cost.pim_mem_time(1_024_000_000, 0, d) == pytest.approx(0.001)
+            assert s.cost.pim_mem_time(1_024_000_000, 0, d) == pytest.approx(0.001 / .9)
     assert atlas.compiler.masks[atlas.compiler.node_ids.index("L0_FFN_W1_s3")] == [True] * 5
     assert SharedPlacement(atlas).plan([1] * 9)["device_by_node"]["L0_O_s3"] == "PIM3"
     split = SharedPlacement(atlas).plan([0, 0, 0, 1, 0, 0, 0, 0, 0])["device_by_node"]

@@ -9,42 +9,26 @@ from .shared import WeightComputeStageBreakdown
 
 
 class CostModelComputeMixin:
-    def _compute_utilization(self, flops, dev):
-        if dev.type == "cpu":
-            return 1.0
-        p = self.fast_model[dev.type]
-        if flops <= p["flops_low"]:
-            return p["min_util"]
-        if flops >= p["flops_high"]:
-            return p["max_util"]
-        x = p["slope"] * math.log10(flops / p["knee_flops"])
-        return p["min_util"] + (p["max_util"] - p["min_util"]) / (1 + math.exp(-x))
-
     def effective_tflops(self, flops, dev):
-        return dev.tflops * self._compute_utilization(flops, dev)
+        return dev.tflops if dev.type == "cpu" else dev.tflops * self.fast_model["utilization"]
 
     def flop_time(self, flops, dev):
         return flops / (self.effective_tflops(flops, dev) * 1e12)
 
     def mem_time(self, bytes_amount, dev):
-        utilization = self.fast_model.get(dev.type, {}).get("bw_util", 1)
+        utilization = 1.0 if dev.type == "cpu" else self.fast_model["utilization"]
         return bytes_amount / (dev.mem_bw_GBs * 2**30 * utilization)
 
     def kernel_launch_overhead_s(self, op_key, dev, *, phase="prefill"):
-        if dev.type == "cpu":
-            return 0.0
-        p = self.fast_model[dev.type]
-        us = p.get("by_op_us", {}).get(op_key, p["launch_us"])
-        return us * (p["prefill_scale"] if phase == "prefill" else 1) * 1e-6
+        return 0.0 if dev.type == "cpu" else self.fast_model["launch_us"][dev.type] * 1e-6
 
     def _fast_stage(self, node, dev, batch, seq_len, phase, weight_bytes):
         rd, wr = self.estimate_activation_bytes(node, batch, seq_len, phase)
         rd += weight_bytes
         memory = self.pim_mem_time(rd, wr, dev) if dev.type == "pim" else self.mem_time(rd + wr, dev)
         compute = self.flop_time(self.estimate_flops(node, batch, seq_len, phase), dev)
-        scale = self._time_scale_hint(node, dev.type)
         launch = self.kernel_launch_overhead_s(node.name, dev, phase=phase)
-        return memory * scale, compute * scale, launch
+        return memory, compute, launch
 
     def weighted_compute_stage(self, node, dev, label, batch, seq_len, phase, *, resident_weight_fmt):
         # 缓存命中只免去外部加载，权重仍须从设备本地内存读取。
@@ -142,7 +126,6 @@ class CostModelComputeMixin:
         wr_lat_ns = float(getattr(dev, 'pim_write_latency_ns', getattr(dev, 'write_latency_ns', 0.0)) or 0.0)
 
         if bytes_per_access > 0 and (rd_lat_ns > 0.0 or wr_lat_ns > 0.0):
-            import math
             n_rd = int(math.ceil(float(read_bytes) / float(bytes_per_access))) if read_bytes > 0 else 0
             n_wr = int(math.ceil(float(write_bytes) / float(bytes_per_access))) if write_bytes > 0 else 0
             return float(n_rd) * float(rd_lat_ns) * 1e-9 + float(n_wr) * float(wr_lat_ns) * 1e-9

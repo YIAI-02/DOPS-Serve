@@ -1,6 +1,5 @@
 """Fast 论文配置、算子计时、TP4 状态及跨方法回放。"""
 import json
-import math
 
 import numpy as np
 import pytest
@@ -37,9 +36,9 @@ def test_rank_resources_and_switch(system):
         assert sum(p.tflops for p in pims) == pytest.approx(14.4769024)
         assert all(p.freq_ghz == .8836 and p.arch == "ATLAS_8ch" for p in pims)
         npu_bw, pim_bw, capacity, link = 481.28, 512, 8 * 2**30, 64
-    assert cost.mem_time(npu_bw * 1e9, npu) == pytest.approx(1)
+    assert cost.mem_time(npu_bw * 1e9, npu) == pytest.approx(1 / .9)
     for p in pims:
-        assert cost.pim_mem_time(int(pim_bw * 1e9), 0, p) == pytest.approx(1)
+        assert cost.pim_mem_time(int(pim_bw * 1e9), 0, p) == pytest.approx(1 / .9)
         assert scheduler.buffer.pim_state[p.name].limit_bytes == capacity
     assert scheduler.comm.reserve("CPU0", "PIM0", link * 1000, 0) == pytest.approx((0, 3e-6))
     start, _ = scheduler.comm.reserve(npu.name, "PIM1", link * 1000, 0)
@@ -81,21 +80,22 @@ def test_roofline_utilization_and_launch(system, phase, q, past):
     node = ev.compiler.dag.nodes["L1_FFN_W1_s2"]
     flops = 2 * 4 * q * 2560 * 2432
     data = node.weight_size + 2 * 4 * q * (2560 + 2432)
-    for devname in ev.compiler.devices[:2]:
+    for devname in ev.compiler.devices:
         dev = sched.cluster.devices[devname]
-        p = ev.config["fast_model"][dev.type]
-        lo, hi = p["min_util"], p["max_util"]
-        u = lo + (hi - lo) / (1 + math.exp(-p["slope"] * math.log10(flops / p["knee_flops"])))
-        if flops <= p["flops_low"]:
-            u = lo
+        launch = 5e-6 if dev.type == "npu" else 10e-6
         stage = cost.weighted_compute_stage(node, dev, sched.label, 4, q + past, phase, resident_weight_fmt="ND")
-        assert stage.b1_s == pytest.approx(data / (dev.mem_bw_GBs * 2**30 * p["bw_util"]))
-        assert stage.b2_s == pytest.approx(flops / (dev.tflops * 1e12 * u))
-        launch = p["launch_us"] * 1e-6 * (p["prefill_scale"] if phase == "prefill" else 1)
+        assert stage.b1_s == pytest.approx(data / (dev.mem_bw_GBs * 2**30 * .9))
+        assert stage.b2_s == pytest.approx(flops / (dev.tflops * 1e12 * .9))
+        assert stage.launch_overhead_s == pytest.approx(launch)
         assert stage.total_s == pytest.approx(max(stage.b1_s, stage.b2_s) + launch)
-        assert cost.node_device_cost(node, dev, sched.label, 4, q + past, phase) == stage.total_s
-    assert cost.kernel_launch_overhead_s("Softmax", sched.cluster.devices[ev.compiler.devices[0]],
-                                         phase="decode") == pytest.approx(.25e-6)
+        for nid in ("L1_LN", "L1_Softmax_s0", "L1_SwiGLU_s0", "L1_Add1", "L1_QK_s0", "L1_FFN_W1_s2", "LM_HEAD_s0"):
+            op = ev.compiler.dag.nodes[nid]
+            f = cost.estimate_flops(op, 4, q + past, phase)
+            rd, wr = cost.estimate_activation_bytes(op, 4, q + past, phase)
+            t_compute = f / (dev.tflops * 1e12 * .9)
+            t_memory = (rd + wr + op.weight_size) / (dev.mem_bw_GBs * 2**30 * .9)
+            actual = cost.node_device_cost(op, dev, sched.label, 4, q + past, phase)
+            assert actual == pytest.approx(max(t_compute, t_memory) + launch)
 
 
 @pytest.mark.parametrize("variant,width", [("A", 21), ("B", 27), ("C", 12), ("D", 19), ("C8", 11), ("C22", 25)])

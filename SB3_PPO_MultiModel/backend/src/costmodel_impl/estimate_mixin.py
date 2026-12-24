@@ -169,21 +169,6 @@ class CostModelEstimateMixin:
         # pairs in decode is "keys per query".
         return int(max(0, min(kv_len, pairs)))
 
-    def _time_scale_hint(self, node, dev_type: str) -> float:
-        """Optional heuristic speedup scale from node.opt['speedup'].
-        """
-        opt = self._node_opt(node)
-        sp = opt.get('speedup')
-        if not isinstance(sp, dict):
-            return 1.0
-        try:
-            v = float(sp.get(str(dev_type).lower(), 1.0))
-            if v <= 0:
-                return 1.0
-            return 1.0 / v
-        except Exception:
-            return 1.0
-
 # ---------------------------------------------------------------------
     def estimate_kv_cache_read_bytes(self, node, batch: int, seq_len: int, phase: str) -> int:
         """

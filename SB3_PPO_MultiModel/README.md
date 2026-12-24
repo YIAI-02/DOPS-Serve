@@ -16,17 +16,17 @@
 
 系统参数对应 MICRO 2027 草稿的 Evaluation Setup。System 1 的容量采用已有 310P3 可见容量和单核 MPW 标称容量。PCIe、卡内链路、利用率和启动开销仍需标定。两套配置都只做 Fast 解析估计，不运行实机、PyTorchSim 或 ATLAS 周期仿真。
 
-**计时。** 本地算子耗时为 `max(F / (P × u(F)), B / (BW × bw_util)) + launch`，P 用 FLOP/s，BW 用 B/s。B 含本地权重读、激活读写。历史 KV、写回、设备间传输和跨设备归约由调度器计时。权重命中只免去外部加载。未命中沿用原加载与计算重叠模型。相同形状的算子在一次 forward 内共用本地耗时，排队、驻留和逐出逐次计算。
+**计时**　两套系统的本地算子耗时均为 `max(F / (0.9 × P), B / (0.9 × BW)) + launch`。P 用 FLOP/s，BW 用 B/s。B 含本地权重读取和激活读写。权重命中只免去外部加载。相同形状的算子在一次 forward 内共用本地耗时，排队、驻留和逐出逐次计算。
 
-- `fast_model` 中的利用率函数在上下阈值外分别取 `min_util` 和 `max_util`，中间按 `sigmoid(slope × log10(F/knee_flops))` 插值。NPU 默认 50%～80%，PIM 默认 30%～40%，`bw_util` 初值均为 1。
-- 默认 NPU 启动为 4 µs，Prefill 乘 0.5，LN、Softmax、SwiGLU、Add 单独设值。PIM 启动为 1 µs。可在各系统 JSON 单独校准。两个重叠系数为 1 和 0.5。
+- `fast_model.utilization` 同时作用于峰值算力和设备本地内存带宽，固定为 0.9。矩阵乘和向量算子共用该值。利用率不随 FLOPs 变化。
+- `fast_model.launch_us` 每个计算分片启动一次，NPU 为 5 µs，PIM 为 10 µs。Prefill 和 Decode 一致。KV 本地读写使用有效带宽。KV 读写、数据传输和 AllReduce 不额外收取计算启动开销。链路带宽、每次传输 2 µs 和两个加载重叠系数 1、0.5 保持不变。
 - 三个模型用 `qwen3-4b`、`qwen3-8b`、`qwen3-14b`。包括全部 decoder 层、末位置归一化和按词表 TP4 的 LM Head，不含输入 embedding 和采样。矩阵权重、激活与 KV 用 16 位。归一化权重用 32 位，Q/K 归一化并入投影，每个 rank 各存一份缩放向量。QK 和 SV 可分开放置。PIM 分片 j 固定在 PIM j。PPO 保留九个决策，末归一化和输出头跟随 FFN_W2。
 - A/C 读取五条时间线，B/D 统计四个 PIM 分片的合计驻留比例。C8/C22 沿用旧实验的选项名，按设备增加两维活跃度，TP4 下网络输入为 10/24 维，另有一维模型 ID 用于路由。禁止混用新旧权重、基线或硬件配置。
 - 当前训练仍按同步批次从冷态开始，完整 Prefill 后每四个 Decode token 刷新一次放置。热启动比较在训练后单独执行。论文中的到达轨迹、连续批处理和分块 Prefill 不在本次同步批次验收范围内。
 
 ## 运行与复核
 
-在独立工作树的 `SB3_PPO_MultiModel` 中使用项目已有的 Python 环境。以下为短测，正式训练请另选工作量和预算。训练默认使用 [Qwen3-4B](configs/fast_qwen4b.json)。[三模型示例](configs/fast_qwen3.json) 覆盖 BS4、P128、D16。每次运行使用新目录。对论文系统始终显式传入 `--hardware`，旧实验的 Bifocal 脚本省略该选项时仍可复现历史 ATLAS 16 通道配置。
+在独立工作树的 `SB3_PPO_MultiModel` 中使用项目已有的 Python 环境。以下为短测，正式训练请另选工作量和预算。训练默认使用 [Qwen3-4B](configs/fast_qwen4b.json)。[三模型示例](configs/fast_qwen3.json) 覆盖 BS4、P128、D16。每次运行使用新目录。对论文系统始终显式传入 `--hardware`，Bifocal 热回放脚本省略该选项时默认仍为 ATLAS 16 通道硬件。
 
 ```bash
 source ../../.venv/bin/activate
@@ -54,6 +54,8 @@ done
 ---
 
 # 历史实验记录
+
+本分支的 TP2 和 ATLAS 16 通道配置也改用固定 90% 利用率和 5/10 µs 启动开销。下方旧结果采用原计时参数，按原口径复现请用 `codex/bifocal-atlas16-tp4`。旧训练、基线和回放文件请与当前计时配置分开使用。
 
 ## 2026-12-24 · Prefill 和 Decode 分别选择前瞻参数
 

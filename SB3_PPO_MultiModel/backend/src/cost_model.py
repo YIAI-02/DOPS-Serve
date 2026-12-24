@@ -28,12 +28,10 @@ class CostModel(CostModelComputeMixin, CostModelEstimateMixin):
         self.weight_load_compute_overlap_ratio = cfg["weight_load_compute_overlap_ratio"]
         if not (0 <= self.pim_weight_load_overlap_ratio <= 1 and 0 <= self.weight_load_compute_overlap_ratio <= 1):
             raise ValueError("Weight overlap ratios must be in [0, 1]")
+        if not 0 < self.fast_model["utilization"] <= 1:
+            raise ValueError("Fast utilization must be in (0, 1]")
         for device in ("npu", "pim"):
-            p = self.fast_model[device]
-            if not (0 < p.get("bw_util", 1) <= 1 and 0 < p["min_util"] <= p["max_util"] <= 1 and
-                    0 < p["flops_low"] <= p["knee_flops"] <= p["flops_high"] and p["slope"] > 0):
-                raise ValueError(f"Invalid {device} utilization curve")
-            if min(p["launch_us"], p["prefill_scale"], *p.get("by_op_us", {}).values()) < 0:
+            if self.fast_model["launch_us"][device] < 0:
                 raise ValueError(f"Negative {device} kernel launch cost")
 
     def get_host_device(self) -> DeviceSpec:
