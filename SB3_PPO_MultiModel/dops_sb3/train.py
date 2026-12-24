@@ -20,9 +20,9 @@ from stable_baselines3.common.logger import configure
 from stable_baselines3.common.monitor import Monitor, ResultsWriter
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
-from .env import PlacementEnv
+from .env import ACTIVITY_VARIANTS, SEGMENT_VARIANTS, PlacementEnv
 from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
-                        ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
+                        HARDWARE, QWEN3, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 from .model_head_policy import ModelHeadPolicy
 
 
@@ -61,13 +61,13 @@ def evaluate_policy(model, env, workload=None):
 
 
 def _init_evaluation(policy_path, variant, workloads, normalizations, refresh_cap, reward_normalizations,
-                     record_token_times, model_heads, policy_class):
+                     record_token_times, model_heads, policy_class, environment):
     global _eval_policy, _eval_env
     torch.set_num_threads(1)
     _eval_policy = policy_class.load(policy_path, device="cpu")
     _eval_env = PlacementEnv(variant=variant, workloads=workloads, normalizations=normalizations,
                              max_refresh_interval=refresh_cap, reward_normalizations=reward_normalizations,
-                             record_token_times=record_token_times, model_heads=model_heads)
+                             record_token_times=record_token_times, model_heads=model_heads, environment=environment)
 
 
 def _evaluate_one(workload):
@@ -83,7 +83,7 @@ def evaluate_workloads(model, env, workloads, workers=1):
             with mp.get_context("forkserver").Pool(
                 min(workers, len(workloads)), initializer=_init_evaluation,
                 initargs=(policy_path, base.variant, workloads, base.normalizations, base.max_refresh_interval,
-                          base.reward_normalizations, base.record_token_times, base.model_heads, type(model.policy)),
+                          base.reward_normalizations, base.record_token_times, base.model_heads, type(model.policy), base.environment),
             ) as pool:
                 ordered = sorted(workloads, key=lambda w: w.get("decode_len", DECODE_LENGTH), reverse=True)
                 completed = dict(pool.imap_unordered(_evaluate_one, ordered))
@@ -227,6 +227,8 @@ def train(args):
     previous_path = source if continuing else out if resume_dir is not None else None
     if previous_path is not None:
         previous_experiment = json.loads((previous_path / "experiment.json").read_text())
+        if previous_experiment["variant"] != args.variant:
+            raise ValueError("Cannot change state variant while continuing or resuming")
         if previous_experiment.get("model_heads", False) != model_heads:
             raise ValueError("Cannot change model-head architecture while continuing or resuming")
         if previous_experiment.get("reward_baseline", "all_npu") != reward_baseline:
@@ -234,6 +236,13 @@ def train(args):
         previous_assignment = previous_experiment.get("reward_assignment", "operator" if args.variant in ("A", "B") else "segment")
         if previous_assignment != reward_assignment:
             raise ValueError("Cannot change reward assignment while continuing or resuming; start a new run")
+    workload_config = json.loads(args.workloads.read_text()) if args.workloads is not None else None
+    variant_name = workload_config["train"][0].get("model_variant") if workload_config else None
+    environment = environment_path(getattr(args, "hardware", None), variant_name)
+    environment_config = json.loads((ROOT / environment).read_text())
+    if previous_path is not None:
+        if json.loads((previous_path / "environment_config.json").read_text()) != environment_config:
+            raise ValueError("Cannot change hardware or timing while continuing or resuming")
     source_summary = None
     if continuing:
         source = source.resolve()
@@ -253,9 +262,11 @@ def train(args):
             state = pickle.load(handle)
     torch.set_num_threads(1)
     config = json.loads((ROOT / "configs/ppo.json").read_text())
+    width = getattr(args, "hidden_size", None)
+    if width is not None:
+        config["policy_kwargs"]["net_arch"] = {"pi": [width, width], "vf": [width, width]}
     n_envs = args.n_envs
-    episode_steps = SEGMENTS if args.variant in ("C", "D") else EPISODE_STEPS
-    workload_config = (json.loads(args.workloads.read_text()) if args.workloads is not None else None)
+    episode_steps = SEGMENTS if args.variant in SEGMENT_VARIANTS else EPISODE_STEPS
     refresh_cap = workload_config.get("max_refresh_interval") if workload_config else None
     eval_workers = n_envs if refresh_cap is not None else 1
     known_decode = workload_config is not None and "decode_len" in workload_config["train"][0]
@@ -264,7 +275,8 @@ def train(args):
             raise ValueError("Cannot resume this run with a different workload configuration")
         write_json(out / "workloads.json", workload_config)
     if known_decode:
-        total_steps = workload_config["training_timesteps"][args.variant]
+        budget_variant = "C" if args.variant in ACTIVITY_VARIANTS else args.variant
+        total_steps = workload_config["training_timesteps"][budget_variant]
         period = total_steps // workload_config["periodic_evaluations"]
     else:
         if workload_config:
@@ -274,6 +286,11 @@ def train(args):
     config.update(seed=args.seed, total_timesteps=total_steps, eval_freq=period, checkpoint_freq=period)
     if args.smoke:
         smoke_rollout = (252 if args.variant in ("A", "B") else 256) if n_envs == 1 else config["n_steps"]
+        if known_decode and environment in HARDWARE.values():
+            # TP4 短测每路采一个完整参考批次，正式训练沿用 ppo.json。
+            segments = segment_count(workload_config["train"][0]["decode_len"], refresh_cap)
+            smoke_rollout = n_envs * segments * (len(OPERATORS) if args.variant in ("A", "B") else 1)
+            config["batch_size"] = smoke_rollout
         config.update(total_timesteps=2 * smoke_rollout, n_steps=smoke_rollout,
                       eval_freq=smoke_rollout, checkpoint_freq=smoke_rollout)
     rollout_size = config["n_steps"]
@@ -305,9 +322,9 @@ def train(args):
         "python": platform.python_version(), "platform": platform.platform(),
         **{name: version(name) for name in ("stable-baselines3", "gymnasium", "torch", "numpy", "tensorboard")},
     })
-    environment_config = json.loads((ROOT / "configs/environment.json").read_text())
     write_json(out / "environment_config.json", environment_config)
     experiment = {
+        "environment": environment,
         "variant": args.variant, "seed": args.seed,
         "model_heads": model_heads, "timeline_baseline": "pd" if model_heads else "all_npu",
         "reward_baseline": reward_baseline,
@@ -315,9 +332,9 @@ def train(args):
         "episode_unit": "synchronous batch" if workload_config else "single request",
     }
     if model_heads:
-        experiment["model_id_order"] = list(MODEL_VARIANTS)
+        experiment["model_id_order"] = list(QWEN3 if variant_name in QWEN3 else MODEL_VARIANTS)
     if known_decode:
-        choices_per_segment = 1 if args.variant in ("C", "D") else len(OPERATORS)
+        choices_per_segment = 1 if args.variant in SEGMENT_VARIANTS else len(OPERATORS)
         experiment.update(requested_timesteps=config["total_timesteps"], evaluation_interval_steps=config["eval_freq"],
                           episode_steps_by_workload={workload_key(w): segment_count(w["decode_len"], refresh_cap) * choices_per_segment
                                                      for w in workload_config["train"] + workload_config["heldout"]})
@@ -328,14 +345,16 @@ def train(args):
             experiment.update(requested_requests=experiment["requested_episodes"],
                               evaluation_requests=experiment["evaluation_episodes"])
     write_json(out / "experiment.json", experiment)
-    evaluator = make_evaluator()
+    evaluator = make_evaluator(environment=environment)
     if workload_config:
         train_workloads = workload_config["train"]
         all_workloads = train_workloads + workload_config["heldout"]
         shapes = model_shapes(all_workloads)
         if model_heads and not shapes:
             raise ValueError("Model-head training requires model_variant in the workload configuration")
-        evaluators = {name: make_evaluator(name) for name in shapes} if shapes else {None: evaluator}
+        evaluators = {name: (evaluator if name == evaluator.config["model_variant"]
+                             else make_evaluator(name, environment=environment))
+                      for name in shapes} if shapes else {None: evaluator}
         if shapes:
             write_json(out / "model_shapes.json", shapes)
         if args.fixed_baselines is not None:
@@ -351,11 +370,11 @@ def train(args):
         normalization = {key: values["all_npu"]["latency_s"] for key, values in comparisons.items()}
         reward_key = "prefill_npu_decode_pim" if reward_baseline == "pd" else "all_npu"
         reward_normalization = {key: values[reward_key]["latency_s"] for key, values in comparisons.items()}
-        eval_base = PlacementEnv(evaluator, variant=args.variant, workloads=all_workloads, normalizations=normalization,
+        eval_base = PlacementEnv(evaluator, variant=args.variant, environment=environment, workloads=all_workloads, normalizations=normalization,
                                  max_refresh_interval=refresh_cap, evaluators=evaluators,
                                  reward_normalizations=reward_normalization, record_token_times=True,
                                  model_heads=model_heads)
-        make_train_env = partial(PlacementEnv, variant=args.variant, workloads=train_workloads,
+        make_train_env = partial(PlacementEnv, variant=args.variant, environment=environment, workloads=train_workloads,
                                  normalizations=normalization, max_refresh_interval=refresh_cap,
                                  checkpoint_episodes=timed_job, reward_normalizations=reward_normalization,
                                  model_heads=model_heads)
@@ -369,7 +388,7 @@ def train(args):
             raise ValueError("PD reward requires a workload configuration")
         eval_base = PlacementEnv(evaluator, variant=args.variant, record_token_times=True)
         normalization = eval_base.normalization_s
-        make_train_env = partial(PlacementEnv, normalization_s=normalization, variant=args.variant)
+        make_train_env = partial(PlacementEnv, environment=environment, normalization_s=normalization, variant=args.variant)
         comparisons = baselines(evaluator, normalization, 2 if args.smoke else 20, config["seed"])
         write_json(out / "normalization.json", {"C_s": normalization, "source": "cold all_npu full request"})
     info_keys = ("latency_s", "speedup", "workload", "prefill_len", "batch")
@@ -517,14 +536,16 @@ def train(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True, help="New output directory")
-    parser.add_argument("--variant", choices=("A", "B", "C", "D"), default="A")
+    parser.add_argument("--variant", choices=("A", "B", *SEGMENT_VARIANTS), default="A")
+    parser.add_argument("--hidden-size", type=int, help="Width of both hidden layers in each actor and critic")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--smoke", action="store_true", help="Two short training rollouts for integration checks")
     parser.add_argument("--n-envs", type=int, default=1, help="Parallel CPU sampling environments sharing one PPO model")
     parser.add_argument("--ent-coef", type=float, help="Override the configured entropy coefficient")
     parser.add_argument("--total-timesteps", type=int, help="Override formal training budget")
-    parser.add_argument("--workloads", type=Path, default=ROOT / "configs/multimodel432.json",
-                        help="Model-conditioned workloads; defaults to the agreed 432-case experiment")
+    parser.add_argument("--hardware", choices=HARDWARE, help="Fast TP4 hardware (default system1)")
+    parser.add_argument("--workloads", type=Path, default=ROOT / "configs/fast_qwen4b.json",
+                        help="Workloads for training and evaluation")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
     parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
                         help="Reward denominator; model-head timelines also use PD, other policies retain all-NPU")

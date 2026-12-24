@@ -1,5 +1,7 @@
 # DOPS-Serve：PPO 训练与泛化评估
 
+当前 Fast 分支的 [System 1 / System 2 训练、Bifocal 回放与验收命令](SB3_PPO_MultiModel/README.md) 位于多模型目录。下文保留历史实验入口。
+
 ## 训练入口
 
 - [三模型 PPO](SB3_PPO_MultiModel/README.md) 在 432 个工况上联合训练 Qwen 1.8B、7B 和 14B。每个模型使用独立的动作头和价值头。训练时显式传入 `--model-heads --reward-baseline pd`。

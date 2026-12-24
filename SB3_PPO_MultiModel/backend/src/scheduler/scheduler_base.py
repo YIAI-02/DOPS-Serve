@@ -773,20 +773,10 @@ class SchedulerBaseHelperMixin:
 
 
     def _pim_weight_load_overlap_ratio(self) -> float:
-        try:
-            import config as _cfg
-            ratio = getattr(_cfg, 'PIM_WEIGHT_LOAD_OVERLAP_RATIO', 0.0)
-        except Exception:
-            ratio = 0.0
-        return float(clamp_overlap_ratio(ratio, default=0.0))
+        return self.cost.pim_weight_load_overlap_ratio
 
     def _weight_load_compute_overlap_ratio(self) -> float:
-        try:
-            import config as _cfg
-            ratio = getattr(_cfg, 'WEIGHT_LOAD_COMPUTE_OVERLAP_RATIO', 0.0)
-        except Exception:
-            ratio = 0.0
-        return float(clamp_overlap_ratio(ratio, default=0.0))
+        return self.cost.weight_load_compute_overlap_ratio
 
     def _weight_overlap_ratio(self) -> float:
         return float(self._weight_load_compute_overlap_ratio())
@@ -1217,58 +1207,50 @@ class SchedulerBaseTimingMixin:
                     if src_pim is None:
                         kv_place = 'host'
                     else:
-                        # If we execute on the same PIM and are in trace mode, the trace already models KV traffic.
-                        if (
-                            str(getattr(dev, "type", "")).lower() == "pim"
-                            and str(dev.name) == str(src_pim.name)
-                            and (not getattr(self.cost, "pim_fast_mode", True))
-                        ):
-                            pass
-                        else:
-                            # Read from src PIM memory (serialize by PIM availability)
-                            rd_t = float(self.cost.activation_read_time_pim(int(kv_bytes)))
-                            rd_start = max(float(self.avail.get(src_pim.name, 0.0)), float(ready))
-                            rd_end = rd_start + rd_t
-                            if commit:
-                                self.avail[src_pim.name] = rd_end
+                        # Read from src PIM memory (serialize by PIM availability)
+                        rd_t = float(self.cost.pim_read_time(int(kv_bytes), src_pim))
+                        rd_start = max(float(self.avail.get(src_pim.name, 0.0)), float(ready))
+                        rd_end = rd_start + rd_t
+                        if commit:
+                            self.avail[src_pim.name] = rd_end
 
-                            if str(dev.name) == str(src_pim.name):
-                                kv_ready = max(kv_ready, rd_end)
+                        if str(dev.name) == str(src_pim.name):
+                            kv_ready = max(kv_ready, rd_end)
+                        else:
+                            # Transfer KV to target device (prefer direct, otherwise via host)
+                            host = self.cost.get_host_device()
+                            t_direct = float(self.cost.comm_cost(src_pim, dev, int(size_nd)))
+                            if math.isfinite(t_direct):
+                                _, xfer_end = self.comm.reserve(
+                                    src_pim.name,
+                                    dev.name,
+                                    int(size_nd),
+                                    earliest=float(rd_end),
+                                    commit=commit,
+                                    tag="kv_load",
+                                    extra=_kv_extra(kv_place_used='pim', route='direct', hop='pim_to_dst'),
+                                )
                             else:
-                                # Transfer KV to target device (prefer direct, otherwise via host)
-                                host = self.cost.get_host_device()
-                                t_direct = float(self.cost.comm_cost(src_pim, dev, int(size_nd)))
-                                if math.isfinite(t_direct):
-                                    _, xfer_end = self.comm.reserve(
-                                        src_pim.name,
-                                        dev.name,
-                                        int(size_nd),
-                                        earliest=float(rd_end),
-                                        commit=commit,
-                                        tag="kv_load",
-                                        extra=_kv_extra(kv_place_used='pim', route='direct', hop='pim_to_dst'),
-                                    )
-                                else:
-                                    _, t1_end = self.comm.reserve(
-                                        src_pim.name,
-                                        host.name,
-                                        int(size_nd),
-                                        earliest=float(rd_end),
-                                        commit=commit,
-                                        tag="kv_load",
-                                        extra=_kv_extra(kv_place_used='pim', route='host', hop='pim_to_host'),
-                                    )
-                                    _, xfer_end = self.comm.reserve(
-                                        host.name,
-                                        dev.name,
-                                        int(size_nd),
-                                        earliest=float(t1_end),
-                                        commit=commit,
-                                        tag="kv_load",
-                                        extra=_kv_extra(kv_place_used='pim', route='host', hop='host_to_dst'),
-                                    )
-                                conv_t = float(self.cost.format_conversion_time(int(size_nd), "ND", dev_fmt, dev))
-                                kv_ready = max(kv_ready, float(xfer_end) + conv_t)
+                                _, t1_end = self.comm.reserve(
+                                    src_pim.name,
+                                    host.name,
+                                    int(size_nd),
+                                    earliest=float(rd_end),
+                                    commit=commit,
+                                    tag="kv_load",
+                                    extra=_kv_extra(kv_place_used='pim', route='host', hop='pim_to_host'),
+                                )
+                                _, xfer_end = self.comm.reserve(
+                                    host.name,
+                                    dev.name,
+                                    int(size_nd),
+                                    earliest=float(t1_end),
+                                    commit=commit,
+                                    tag="kv_load",
+                                    extra=_kv_extra(kv_place_used='pim', route='host', hop='host_to_dst'),
+                                )
+                            conv_t = float(self.cost.format_conversion_time(int(size_nd), "ND", dev_fmt, dev))
+                            kv_ready = max(kv_ready, float(xfer_end) + conv_t)
 
                 # KV fixed on an NPU (kv_place='npu'): load KV from that NPU.
                 if kv_place == 'npu':
@@ -1834,7 +1816,7 @@ class SchedulerBaseTimingMixin:
 
             earliest = pred_finish + t_conv_src
             if src_dev.type == 'pim':
-                earliest += self.cost.activation_read_time_pim(size_nd)
+                earliest += self.cost.pim_read_time(size_nd, src_dev)
             l2s, l2e = self.comm.reserve(
                 src_dev.name, dst_dev.name, size_nd,
                 earliest=earliest,
@@ -1894,6 +1876,9 @@ class SchedulerBaseTimingMixin:
             seq_u = self._node_seq_len(g, u, phase_u)
             _, pred_write = self.cost.estimate_activation_bytes(pred_node, batch_u, seq_u, phase_u)
             
+            if nid == "FinalNorm":
+                pred_write = node_read
+
             # Collective predecessor (e.g., tensor-parallel all-reduce)
             if u in getattr(self, '_collective_output_devs', {}) and dev.name in self._collective_output_devs[u]:
                 inbound_start_times.append(pred_finish)
@@ -2185,7 +2170,7 @@ class SchedulerBaseTimingMixin:
 
         size_nd = self.cost.format_size(bytes_nd, 'ND')
         if pred_dev.type == 'pim':
-            t_mem = self.cost.activation_read_time_pim(size_nd)
+            t_mem = self.cost.pim_read_time(size_nd, pred_dev)
             earliest = pred_finish + t_conv_src + t_mem
         else:
             earliest = pred_finish + t_conv_src

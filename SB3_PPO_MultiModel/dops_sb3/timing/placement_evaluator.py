@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import copy
+import json
 import math
 import sys
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from .placement_compiler import StaticPlacementCompiler
@@ -45,7 +45,7 @@ class PlacementEvaluator:
     def can_reserve(self, snapshot, prompt_len, max_tokens):
         tokens = self._allocated_tokens(snapshot, prompt_len + max_tokens)
         states = snapshot.scheduler.buffer.pim_state
-        return all(tokens * size <= states[p].limit_bytes - self.kv_headroom_bytes
+        return all(tokens * size <= states[p].limit_bytes
                    for p, size in self.kv_bytes_per_token.items())
 
     def _allocated_tokens(self, snapshot, extra=0):
@@ -138,39 +138,38 @@ class PlacementEvaluator:
 class FixedPlacementEvaluator(PlacementEvaluator):
     """Environment cost and execution only; no learned policy is loaded."""
 
-    def __init__(self, backend_root, config_path, parameters, kv_headroom_bytes, *, model_variant=None, workload=None):
-        sys.path.insert(0, str(Path(backend_root) / "src"))
-        import config as native_config
-        for name, value in parameters.items():
-            setattr(native_config, name, value)
-        from mainlib.cli import _apply_runtime_config_overrides, _load_cfg_from_json
-        from mainlib.kv_policy import _apply_kv_place_constraints, _make_label_given_kv_place
-        from mainlib.shared import GlobalMemoryManager, build_graph, demo_cluster
+    def __init__(self, backend_root, config_path, *, model_variant=None, workload=None):
+        source = str(backend_root / "src")
+        if source not in sys.path:
+            sys.path.insert(0, source)
+        from buffer_manager import GlobalMemoryManager
+        from hardware import demo_cluster
+        from mainlib.kv_policy import make_pim_label
+        from model_parser import build_graph
         from .placement_cost import RaggedCostModel, ContinuousScheduler
 
-        cfg = _load_cfg_from_json(str(config_path))
+        cfg = json.loads(config_path.read_text())
+        if "hardware_json" in cfg:
+            cfg["hardware_json"] = str((config_path.parent / cfg["hardware_json"]).resolve())
         if workload is not None:
             cfg.update(workload)
         if model_variant is not None:
+            if cfg["model_variant"].startswith("qwen3-") != model_variant.startswith("qwen3-"):
+                raise ValueError("Qwen3 and legacy workloads require different configurations")
             cfg["model_variant"] = model_variant
-        _apply_runtime_config_overrides(cfg)
         cluster = demo_cluster(cfg)
         graph, self.shape = build_graph(cfg)
-        label, feasible = _make_label_given_kv_place(cfg=cfg, cluster=cluster, graph=graph,
-                                                   shape=self.shape, kv_place="pim")
-        if not feasible:
-            raise ValueError("Configuration cannot place KV on PIM")
-        graph = _apply_kv_place_constraints(graph, "pim")
-        label.kv_total_bytes = label.kv_total_bytes_all = label.kv_total_bytes_on_pim = 0
-        label.kv_bytes_by_pim = dict.fromkeys(label.kv_heads_by_pim, 0)
+        # 保持原有按生产者插入顺序提交传输的规则，避免共享链路上的到达顺序变化。
+        position = {nid: i for i, nid in enumerate(graph.nodes)}
+        for predecessors in graph.pred.values():
+            predecessors.sort(key=position.__getitem__)
+        label = make_pim_label(cfg, cluster, graph, self.shape)
         if cfg.get("pin_tp_shards"):
             label.tp_pims = tuple(label.kv_heads_by_pim)
             if len(label.tp_pims) != cfg["tp_qkv_effective"] or len(label.tp_pims) != cfg["tp_ffn_effective"]:
                 raise ValueError("Pinned TP requires one attention and FFN shard per PIM")
         label.qk_sv_same_device = cfg.get("qk_sv_same_device", False)
-        cost = RaggedCostModel(cluster, dtype=cfg["dtype"], npu_backend=cfg["npu_backend"],
-                               pim_fast_mode=cfg["pim_fast_mode"], tp_qkv=cfg["tp_qkv"],
-                               tp_ffn=cfg["tp_ffn"], simulation_log_file="/dev/null")
+        cost = RaggedCostModel(cluster, cfg)
         scheduler = ContinuousScheduler(cluster, cost, label, batch=1, seq_len=cfg["prefill_len"],
                                         buffer=GlobalMemoryManager())
         scheduler.reset_state()
@@ -180,6 +179,4 @@ class FixedPlacementEvaluator(PlacementEvaluator):
         self.initial = PlacementSnapshot(scheduler)
         per_head = 2 * self.shape.head_dim * self.shape.layer_num * label.kv_dtype_bytes
         self.kv_bytes_per_token = {p: int(per_head * len(heads)) for p, heads in label.kv_heads_by_pim.items()}
-        self.kv_headroom_bytes = int(kv_headroom_bytes)
         self.config = cfg
-

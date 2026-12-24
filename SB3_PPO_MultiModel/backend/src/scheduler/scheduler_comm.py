@@ -33,7 +33,17 @@ class CommManager:
             return earliest, earliest
 
         if self.cluster.topology == "switch":
-            keys = (("tx", src), ("rx", dst))
+            tx, rx = src, dst
+            if self.cluster.shared_pim_port:
+                # 同一张 MPW 卡对外共享 PCIe，卡内传输仍走各 rank 的时钟。
+                src_pim = self.cluster.devices[src].type == "pim"
+                dst_pim = self.cluster.devices[dst].type == "pim"
+                if src_pim != dst_pim:
+                    if src_pim:
+                        tx = "PIM-card"
+                    else:
+                        rx = "PIM-card"
+            keys = (("tx", tx), ("rx", rx))
         else:
             keys = ((src, dst),)
         trial = local_tl if local_tl is not None else self.preview_ports

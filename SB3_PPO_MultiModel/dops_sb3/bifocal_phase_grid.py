@@ -69,7 +69,7 @@ def main():
     if args.workers < 1:
         parser.error("进程数必须为正")
     settings = dict(seed=0, refresh_interval=4, warm_rounds=3, fixed_plan=True, resident=True,
-                    environment=json.loads((ROOT / ENV).read_text()))
+                    environment=json.loads((args.sources[0] / "spec.json").read_text())["environment"])
     sources, knobs = {}, {}
     for root in args.sources:
         spec = json.loads((root / "spec.json").read_text())
@@ -87,6 +87,8 @@ def main():
     pairs = list(product(args.prefill, args.decode))
     out = ensure_new_output(args.out)
     out.mkdir(parents=True, exist_ok=False)
+    environment = out / "environment.json"
+    environment.write_text(json.dumps(settings["environment"], indent=2))
     desc = dict(**settings, sources=list(map(str, args.sources)), cases=cases, prefill=args.prefill,
                 decode=args.decode, knobs=knobs, objective="mean(total_ms[1:4])")
     (out / "spec.json").write_text(json.dumps(desc, indent=2))
@@ -113,7 +115,7 @@ def main():
                     else:
                         plan = {0: plans[p][0], **{s: v for s, v in plans[d].items() if s > 0}}
                         params = dict(prefill=knobs[p], decode=knobs[d])
-                        f = pool.submit(measure, out / folder, case, name, params, fixed_plans=plan)
+                        f = pool.submit(measure, out / folder, case, name, params, environment=environment, fixed_plans=plan)
                         pending[f] = case, name
                 todo.remove(case)
                 print(folder, "queued", len(cases) - len(todo), "/", len(cases), flush=True)

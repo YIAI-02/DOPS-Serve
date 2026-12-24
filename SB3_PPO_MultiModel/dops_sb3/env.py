@@ -4,10 +4,14 @@ import numpy as np
 from gymnasium import spaces
 
 from .execution import (
-    DECODE_LENGTH, MODEL_FIELDS, MODEL_VARIANTS, OPERATORS, PROMPT_LENGTH,
+    DECODE_LENGTH, MODEL_FIELDS, MODEL_VARIANTS, QWEN3, OPERATORS, PROMPT_LENGTH,
     OperatorTiming, PrefixExecution, SharedPlacement, cold_snapshot, full_replay, make_evaluator, request_shape,
     model_shapes, segment_count, segment_tokens, workload_key,
 )
+
+
+ACTIVITY_VARIANTS = ("C8", "C22")
+SEGMENT_VARIANTS = ("C", "D", *ACTIVITY_VARIANTS)
 
 
 class PlacementEnv(gym.Env):
@@ -16,12 +20,13 @@ class PlacementEnv(gym.Env):
     def __init__(self, evaluator=None, normalization_s=None, variant="A", *,
                  workloads=None, normalizations=None, max_refresh_interval=None, record_token_times=False,
                  checkpoint_episodes=False, resume_episode=None, evaluators=None, reward_normalizations=None,
-                 reserved_decode_tokens=None, model_heads=False):
+                 reserved_decode_tokens=None, model_heads=False, environment=None):
         super().__init__()
         self.max_refresh_interval = max_refresh_interval
         self.record_token_times = record_token_times
         self.reserved_decode_tokens = reserved_decode_tokens
         self.model_heads = model_heads
+        self.environment = environment
         self.checkpoint_episodes = checkpoint_episodes
         self.resume_episode = resume_episode
         self.workload_features = workloads is not None
@@ -29,17 +34,24 @@ class PlacementEnv(gym.Env):
         self.known_decode = "decode_len" in self.workloads[0]
         self.model_conditioned = "model_variant" in self.workloads[0]
         self.variant = variant
-        self.segment_actions = variant in ("C", "D")
+        self.segment_actions = variant in SEGMENT_VARIANTS
+        self.activity_state = variant in ACTIVITY_VARIANTS
+        if self.activity_state and not (model_heads and self.model_conditioned and self.known_decode):
+            raise ValueError("C8/C22 require model heads and workloads with known decode lengths")
         self.enhanced = variant in ("B", "D")
         self.evaluators = evaluators if evaluators is not None else (
-            {name: make_evaluator(name) for name in dict.fromkeys(w["model_variant"] for w in self.workloads)}
-            if self.model_conditioned else {None: evaluator if evaluator is not None else make_evaluator()})
+            {name: make_evaluator(name, environment=environment) for name in dict.fromkeys(w["model_variant"] for w in self.workloads)}
+            if self.model_conditioned else {None: evaluator if evaluator is not None else make_evaluator(environment=environment)})
         shapes = model_shapes(self.workloads)
-        self.model_observations = {name: ([MODEL_VARIANTS.index(name)] if model_heads else
+        head_order = QWEN3 if self.workloads[0].get("model_variant") in QWEN3 else MODEL_VARIANTS
+        if not set(shapes).issubset(head_order) and (model_heads or set(shapes).intersection(QWEN3)):
+            raise ValueError("Cannot mix legacy and Qwen3 workloads")
+        self.model_observations = {name: ([head_order.index(name)] if model_heads else
                                         np.log1p([shape[field] for field in MODEL_FIELDS]))
                                    for name, shape in shapes.items()}
         for workload in self.workloads:
-            if self.model_conditioned and workload["prefill_len"] + workload["decode_len"] > shapes[workload["model_variant"]]["max_position_embeddings"]:
+            limit = shapes.get(workload.get("model_variant"), {}).get("max_position_embeddings")
+            if limit is not None and workload["prefill_len"] + workload["decode_len"] > limit:
                 raise ValueError(f"工况超过模型声明的上下文上限：{workload_key(workload)}")
         self._select_model(self.workloads[0].get("model_variant"))
         self.normalizations = normalizations if normalizations is not None else {
@@ -54,16 +66,24 @@ class PlacementEnv(gym.Env):
         self.normalization_s = self.normalizations[workload_key(self.workload)]
         self.action_space = spaces.MultiBinary(9) if self.segment_actions else spaces.Discrete(2)
         # 3 个设备绝对 timeline / C，2 维阶段 one-hot，decode 进度，9 维当前算子。
-        base_dimensions = {"A": 15, "B": 23, "C": 6, "D": 15}[variant]
+        # TP4 读一条 NPU 和四条 PIM 时间线，B/D 仍按设备类型汇总驻留比例。
+        self.device_count = len(self.evaluator.compiler.devices)
+        n = self.device_count
+        base_dimensions = {"A": n + 12, "B": 23, "C": n + 3, "D": 15,
+                           "C8": n + 2, "C22": n + 16}[variant]
         model_dimensions = 1 if model_heads else len(MODEL_FIELDS)
         dimensions = base_dimensions + 2 * self.workload_features + int(self.known_decode) + model_dimensions * self.model_conditioned
         low = np.zeros(dimensions, dtype=np.float32)
         high = np.ones(dimensions, dtype=np.float32)
-        high[:1 if self.enhanced else 3] = np.inf
-        if variant == "B":
-            low[15:base_dimensions] = -1
-        if self.workload_features:
-            high[base_dimensions:] = np.inf
+        if self.activity_state:
+            high[0] = np.inf
+            high[n + 1:n + 5] = np.inf  # KV 长度、输入长度、输出长度和 batch
+        else:
+            high[:1 if self.enhanced else n] = np.inf
+            if variant == "B":
+                low[15:base_dimensions] = -1
+            if self.workload_features:
+                high[base_dimensions:] = np.inf
         if model_heads:
             high[-1] = len(MODEL_VARIANTS) - 1
         self.observation_space = spaces.Box(
@@ -74,6 +94,8 @@ class PlacementEnv(gym.Env):
         self.placement = SharedPlacement(self.evaluator)
         self.reward_owners = None if self.segment_actions else self.placement.reward_owners()
         # 只读取段开始的整类缓存；逐算子执行中的部分分片加载由动作前缀区分。
+        if not self.enhanced and self.variant != "C22":
+            return
         self.weight_operators = tuple(op for op in OPERATORS if op not in ("QK", "SV"))
         self.weight_groups = []
         for op in self.weight_operators:
@@ -82,7 +104,7 @@ class PlacementEnv(gym.Env):
                 {n.weight_id for n in nodes},
                 *[{n.weight_id for n in nodes
                    if int(n.attrs.get("head_shard", n.attrs.get("ffn_shard", 0))) == shard}
-                  for shard in (0, 1)],
+                  for shard in range(len(self.evaluator.compiler.devices) - 1)],
             ])
 
     @property
@@ -98,21 +120,29 @@ class PlacementEnv(gym.Env):
         return segment_count(self.decode_length, self.max_refresh_interval) * (1 if self.segment_actions else len(OPERATORS))
 
     def _observation(self):
-        if self.enhanced:
+        if self.activity_state:
+            obs = [self.snapshot.now / self.reward_normalization_s, *self.prev_activity,
+                   np.log1p(next(iter(self.snapshot.kv_written_tokens.values()))),
+                   np.log1p(self.workload["prefill_len"]), np.log1p(self.decode_length),
+                   np.log1p(self.workload["batch"])]
+            if self.variant == "C22":
+                obs.extend(self._read_segment_cache())
+        elif self.enhanced:
             obs = [np.log1p(next(iter(self.snapshot.kv_written_tokens.values()))), *self.segment_cache]
             if self.variant == "B":
                 obs.extend(self.choices.get(op, -1) for op in OPERATORS[:8])
         else:
-            obs = np.zeros(6 if self.segment_actions else 15, dtype=np.float32)
+            n = self.device_count
+            obs = np.zeros(n + (3 if self.segment_actions else 12), dtype=np.float32)
             # 多头实验的时间线使用 PD 分母；全 NPU 分母继续用于 speedup 报告。
             timeline_scale = self.reward_normalization_s if self.model_heads else self.normalization_s
-            obs[:3] = [self.snapshot.scheduler.avail[d] / timeline_scale
+            obs[:n] = [self.snapshot.scheduler.avail[d] / timeline_scale
                        for d in self.evaluator.compiler.devices]
-            obs[3 + int(self.segment > 0)] = 1.0
-            obs[5] = self.decode_completed / self.decode_length
+            obs[n + int(self.segment > 0)] = 1.0
+            obs[n + 2] = self.decode_completed / self.decode_length
             if not self.segment_actions and self.steps < self.episode_steps:
-                obs[6 + self.operator_index] = 1.0
-        if self.workload_features:
+                obs[n + 3 + self.operator_index] = 1.0
+        if self.workload_features and not self.activity_state:
             obs = [*obs, np.log1p(self.workload["prefill_len"]), np.log1p(self.workload["batch"])]
             if self.known_decode:
                 obs.append(np.log1p(self.decode_length))
@@ -128,7 +158,7 @@ class PlacementEnv(gym.Env):
             for device, ids in zip(self.evaluator.compiler.devices, groups):
                 resident.append(sum(wid in cache[device].items for wid in ids))
             flags.append((resident[0] / len(groups[0]),
-                          (resident[1] + resident[2]) / (len(groups[1]) + len(groups[2]))))
+                          sum(resident[1:]) / len(groups[0])))
         return np.asarray(flags, dtype=np.float32).T.reshape(-1)
 
     def _start_segment(self):
@@ -161,6 +191,8 @@ class PlacementEnv(gym.Env):
         self.segment        = self.operator_index = self.decode_completed = self.steps = 0
         self.choices        = {}
         self.reward_horizon = 0.0
+        if self.activity_state:
+            self.prev_activity = (0.0,) * self.device_count
         if self.record_token_times:
             self.token_times = []
         if self.checkpoint_episodes:
@@ -217,11 +249,22 @@ class PlacementEnv(gym.Env):
         plan = self.placement.plan([int(a) for a in actions])
         phase = self.phase
         tokens = segment_tokens(self.segment, self.decode_length, self.max_refresh_interval)
+        if self.activity_state:
+            start = self.snapshot.now
+            busy = dict.fromkeys(self.evaluator.compiler.devices, 0.0)
         for _ in range(tokens):
-            self.evaluator.evaluate(self.snapshot, plan, phase,
-                                    request_shape(self.snapshot, phase, self.workload["prefill_len"]), inplace=True)
+            result = self.evaluator.evaluate(self.snapshot, plan, phase,
+                                             request_shape(self.snapshot, phase, self.workload["prefill_len"]), inplace=True)
+            if self.activity_state:
+                # 同设备任务串行，跨设备可重叠。逐 token 累加整段的设备任务，不计独立 COMM。
+                for task in result.schedule:
+                    if task.device != "COMM":
+                        busy[task.device] += task.finish - task.start
             if self.record_token_times:
                 self.token_times.append(self.snapshot.now)
+        if self.activity_state:
+            duration = self.snapshot.now - start
+            self.prev_activity = tuple(seconds / duration for seconds in busy.values())
         if phase == "decode":
             self.decode_completed += tokens
         self.steps += 1

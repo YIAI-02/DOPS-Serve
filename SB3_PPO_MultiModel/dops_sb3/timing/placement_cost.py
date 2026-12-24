@@ -19,6 +19,17 @@ class RaggedCostModel(CostModel):
         # 每次执行的请求形状固定；只在本次执行内复用纯成本计算，下一 token 重新计算。
         self._flops_cache = {}
         self._activation_bytes_cache = {}
+        self._stage_cache = {}
+
+    def _fast_stage(self, node, dev, batch, seq_len, phase, weight_bytes):
+        # 同一 Qwen3 图的各层及各 TP4 分片等形。仅复用本地算子耗时，驻留、传输和排队按次计算。
+        if not self.uniform_qwen3:
+            return super()._fast_stage(node, dev, batch, seq_len, phase, weight_bytes)
+        key = (node.name, dev.name, batch, seq_len, node.attrs.get("kv_len"),
+               node.attrs.get("last_token"), phase, weight_bytes)
+        if key not in self._stage_cache:
+            self._stage_cache[key] = super()._fast_stage(node, dev, batch, seq_len, phase, weight_bytes)
+        return self._stage_cache[key]
 
     @contextmanager
     def regular_primitive(self):
@@ -29,7 +40,9 @@ class RaggedCostModel(CostModel):
             self._primitive_depth -= 1
 
     def primitive_groups(self, node, phase):
-        if node.name.upper() in {"QK", "SOFTMAX", "SV"}:
+        if node.attrs.get("last_token"):
+            yield node, len(self.request_shapes), 1
+        elif node.name.upper() in {"QK", "SOFTMAX", "SV"}:
             groups = Counter((r.query_len, r.kv_len) for r in self.request_shapes)
             for (query, past), batch in sorted(groups.items()):
                 primitive = copy.copy(node)

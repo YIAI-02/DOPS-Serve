@@ -48,7 +48,8 @@ def test_combinations_use_measured_time_and_exact_segment_sources(tmp_path, monk
                                      "--decode", "B", "A", "--out", str(out)])
     monkeypatch.setattr(grid, "ProcessPoolExecutor", ThreadPoolExecutor)
 
-    def replay(folder, case, name, params, *, fixed_plans):
+    def replay(folder, case, name, params, *, fixed_plans, environment):
+        assert json.loads(environment.read_text()) == json.loads((root / "spec.json").read_text())["environment"]
         p, d = name.split("__")
         assert p != d and case == (1, 16, 16)
         assert fixed_plans == {0: p + "0", 1: d + "1", 5: d + "5", 9: d + "9", 13: d + "13"}

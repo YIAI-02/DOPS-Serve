@@ -7,9 +7,8 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from itertools import product
 from pathlib import Path
 
-from .bifocal_warm import ENV
 from .bifocal_warm_search import measure, rank, write_rows
-from .execution import ROOT, ensure_new_output
+from .execution import ensure_new_output
 
 
 def shortlist(entries, phase, top):
@@ -41,7 +40,7 @@ def main():
     case = tuple(args.case)
     subdir = "b{}_p{}_d{}".format(*case)
     settings = dict(seed=0, refresh_interval=4, warm_rounds=3, fixed_plan=True,
-                    resident=True, environment=json.loads((ROOT / ENV).read_text()))
+                    resident=True, environment=json.loads((args.sources[0] / "spec.json").read_text())["environment"])
     entries = {}
     for source in args.sources:
         spec = json.loads((source / "spec.json").read_text())
@@ -50,7 +49,7 @@ def main():
         with (source / subdir / "ranking.csv").open() as f:
             for row in csv.DictReader(f):
                 name = row["name"]
-                if name == "PD":
+                if name in ("PD", "PPO"):
                     continue
                 if name in entries:
                     parser.error(f"重复候选名 {name}")
@@ -60,6 +59,8 @@ def main():
     pairs = {f"{p}__{d}": dict(prefill=pre[p][0], decode=dec[d][0]) for p, d in product(pre, dec)}
     root = ensure_new_output(args.out)
     root.mkdir(parents=True, exist_ok=False)
+    environment = root / "environment.json"
+    environment.write_text(json.dumps(settings["environment"], indent=2))
     folder = root / subdir
     folder.mkdir()
     spec = dict(**settings, params=pairs, cases=[case], sources=list(map(str, args.sources)),
@@ -67,11 +68,11 @@ def main():
     (root / "spec.json").write_text(json.dumps(spec, indent=2))
     rows = {}
     with ProcessPoolExecutor(args.workers) as pool:
-        jobs = [pool.submit(measure, folder, case, "PD", None)]
+        jobs = [pool.submit(measure, folder, case, "PD", None, environment=environment)]
         for p, d in product(pre, dec):
             key = f"{p}__{d}"
             jobs.append(pool.submit(measure, folder, case, key, pairs[key],
-                                    fixed_plans=pre[p][1] | dec[d][1]))
+                                    environment=environment, fixed_plans=pre[p][1] | dec[d][1]))
         for future in as_completed(jobs):
             row = future.result()
             rows[row["name"]] = row

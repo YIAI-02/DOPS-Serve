@@ -31,12 +31,7 @@ class DeviceSpec:
     mem_capacity_GB: float
     pim_type: Optional[str] = None
     attached_npu: Optional[str] = None
-    # Optional device arch/model tags (used by external latency submodels like LLMCompass)
     arch: Optional[str] = None
-    llmcompass_kind: Optional[str] = None  # e.g., 'A100_80GB_fp16' | 'TPUv3' | 'MI210'
-    llmcompass_device: Optional[str] = None
-    llmcompass_device_name: Optional[str] = None
-    llmcompass_arch: Optional[str] = None
     # Optional near-memory access latency (used by CostModel.pim_mem_time in fast-mode)
     pim_read_latency_ns: float = 0.0
     pim_write_latency_ns: float = 0.0
@@ -50,9 +45,9 @@ class Cluster:
     def __init__(self):
         self.devices: Dict[str, DeviceSpec] = {}
         self.links: Dict[Tuple[str, str], float] = {}
+        self.shared_pim_port = False
         self.link_specs: Dict[Tuple[str, str], LinkSpec] = {}
         self.topology: str = 'fc'
-        self.fast_peak = False
         self.runtime_capacity_ratio: Optional[float] = None
         self.default_link_spec: Optional[LinkSpec] = None
         self.pim_memory: Dict[str, Any] = {}
@@ -205,25 +200,12 @@ def _check_pim_capacity_matches(dev_name: str, mem_capacity_GB: float, pim_mem_c
 
 def demo_cluster(cfg: Dict | None = None) -> Cluster:
     c = Cluster()
-    hw_cfg = None
-    if isinstance(cfg, dict):
-        hw_json_path = cfg.get('hardware_json')
-        if isinstance(hw_json_path, str) and hw_json_path.strip():
-            try:
-                p = Path(hw_json_path)
-                raw = json.loads(p.read_text(encoding='utf-8'))
-                if isinstance(raw, dict):
-                    print(f"DEBUG: Loaded hardware config from {hw_json_path}")
-                    hw_cfg = raw.get('hardware') or raw.get('cluster') or raw
-            except Exception:
-                hw_cfg = None
-        if hw_cfg is None:
-            hw_cfg = cfg.get('hardware') or cfg.get('cluster')
-    if not hw_cfg:
-        raise ValueError(
-            "Missing hardware config. "
-            "Provide cfg['hardware'] or cfg['cluster'], or set cfg['hardware_json'] to a valid JSON file path."
-        )
+    if 'hardware_json' in cfg:
+        raw = json.loads(Path(cfg['hardware_json']).read_text())
+        hw_cfg = raw.get('hardware', raw)
+    else:
+        hw_cfg = cfg['hardware']
+    c.shared_pim_port = hw_cfg.get("shared_pim_port", False)
 
     # Topology
     topo = None
@@ -266,7 +248,6 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
 
     # Historical *_GBs fields are GiB/s internally. Convert SI bandwidth once.
     bw_scale = {'GiB/s': 1.0, 'GB/s': 1e9 / 2**30}[hw_cfg.get('bandwidth_unit', 'GiB/s')]
-    c.fast_peak = bool(hw_cfg.get('fast_peak', False))
     if 'runtime_capacity_ratio' in hw_cfg:
         c.runtime_capacity_ratio = float(hw_cfg['runtime_capacity_ratio'])
         if not 0 < c.runtime_capacity_ratio <= 1:
@@ -301,16 +282,6 @@ def demo_cluster(cfg: Dict | None = None) -> Cluster:
             pim_read_latency_ns=float(d.get('pim_read_latency_ns', d.get('read_latency_ns', 0.0)) or 0.0),
             pim_write_latency_ns=float(d.get('pim_write_latency_ns', d.get('write_latency_ns', 0.0)) or 0.0),
             arch=d.get('arch') or d.get('model') or d.get('device_arch'),
-            llmcompass_kind=(
-                d.get('llmcompass_kind')
-                or d.get('llmcompass')
-                or d.get('llmcompass_device')
-                or d.get('llmcompass_device_name')
-                or d.get('llmcompass_arch')
-            ),
-            llmcompass_device=d.get('llmcompass_device'),
-            llmcompass_device_name=d.get('llmcompass_device_name'),
-            llmcompass_arch=d.get('llmcompass_arch'),
             pim_memory=(pim_mem if isinstance(pim_mem, dict) else {}),
 
             cpu_read_latency_ns=float(d.get('cpu_read_latency_ns', d.get('read_latency_ns', 0.0)) or 0.0),

@@ -18,7 +18,7 @@ import sys
 import time
 import warnings
 
-from .execution import (ROOT, DECODE_LENGTH, REFRESH_TOKENS, PROMPT_LENGTH,
+from .execution import (QWEN3, ROOT, DECODE_LENGTH, REFRESH_TOKENS, PROMPT_LENGTH,
                         OPERATORS, PrefixExecution, SharedPlacement, cold_snapshot, full_replay,
                         ensure_new_output, make_evaluator, request_shape)
 
@@ -323,7 +323,7 @@ def main():
     parser.add_argument("--refresh-interval", type=int, default=REFRESH_TOKENS, help="外生 decode 重排间隔")
     parser.add_argument("--reserved-decode-tokens", type=int, help="KV 预留；省略时为定长基准的 decode-length")
     parser.add_argument("--score-decode-budget", type=int, help="原版摊销评分预算；省略时为 decode-length")
-    parser.add_argument("--model-variant", choices=("1.8b", "4b", "7b", "14b"))
+    parser.add_argument("--model-variant", choices=("1.8b", "4b", "7b", "14b", *QWEN3))
     parser.add_argument("--candidates", type=Path, help="使用已保存的参数列表继续搜索边界。")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--workers", type=int, default=4)

@@ -8,6 +8,10 @@
   "tp_qkv": 4,
   "tp_ffn": 4,
   "kv_block_tokens": 16,
+  "fast_model": {
+    "npu": {"min_util": 1, "max_util": 1, "flops_low": 1, "flops_high": 1, "knee_flops": 1, "slope": 1, "launch_us": 0, "prefill_scale": 1},
+    "pim": {"min_util": 1, "max_util": 1, "flops_low": 1, "flops_high": 1, "knee_flops": 1, "slope": 1, "launch_us": 0, "prefill_scale": 1}
+  },
   "npu_backend": "fast",
   "pim_fast_mode": true,
   "weight_source": "host",
@@ -21,7 +25,6 @@
     "bandwidth_unit": "GB/s",
     "link_bw_GBs": 64,
     "link_defaults": {"latency_us": 2, "flit_size_B": 0},
-    "fast_peak": true,
     "runtime_capacity_ratio": 1.0,
     "devices": [
       {"name": "CPU0", "type": "cpu", "tflops": 0.001, "mem_bw_GBs": 32768, "mem_capacity_GB": 8192},

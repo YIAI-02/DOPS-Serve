@@ -22,6 +22,7 @@ FILE_MAP = {
     ("llama","405b"): "llama_405b_shape.json",
     ("mixtral", "8x7b"):  "mixtral_8x7b_shape.json",
     ("qwen", "1.8b"): "qwen_1.8b_shape.json",
+    **{("qwen", name): f"{name}_shape.json" for name in ("qwen3-4b", "qwen3-8b", "qwen3-14b")},
     ("qwen", "4b"):   "qwen_4b_shape.json",
     ("qwen", "7b"):   "qwen_7b_shape.json",
     ("qwen", "14b"):  "qwen_14b_shape.json",
@@ -238,6 +239,7 @@ def parse_model_shape_from_file(family: str, variant: str, batch: int, max_seq_l
         n_heads=q_head_num,
         n_kv_heads=kv_head_num,
         explicit_head_dim=_pick("head_dim"),
+        vocab_size=_pick("vocab_size"),
         batch=batch,
         max_seq_len=max_seq_len,
     )

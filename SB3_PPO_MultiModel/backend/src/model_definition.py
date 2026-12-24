@@ -23,6 +23,7 @@ class ModelShape:
     max_seq_len: int     # Maximum sequence length (for graph structure)
 
     explicit_head_dim: Optional[int] = None
+    vocab_size: Optional[int] = None
 
     @property
     def head_dim(self) -> int:
@@ -993,6 +994,33 @@ class QwenDef:
         g = TaskGraph()
         for l in range(int(shape.layer_num)):
             add_llama_block(g, l, shape, float(dtype_bytes), cfg=cfg)
+        if cfg and cfg["model_variant"].startswith("qwen3-"):
+            # Q/K 的 RMSNorm 融合进投影，每个 TP rank 各有一份 FP32 缩放向量。
+            for node in g.nodes.values():
+                if node.name == "LN":
+                    node.weight_id = node.id + "_weight"
+                    node.weight_size = shape.dim * 4
+                    node.attrs.update(weight_elements=shape.dim, weight_dtype_bytes=4)
+                elif node.name in ("Q", "K"):
+                    node.weight_size += 4 * shape.head_dim
+                    node.attrs["qk_norm"] = True
+                elif node.name in ("QK", "SV"):
+                    node.attrs["read_current_kv"] = True
+
+            # 推理每条请求只对末位置投影词表，按词表切分，无需对 logits 做求和归约。
+            final = dict(layer=shape.layer_num, dim=shape.dim, last_token=True)
+            g.add_node(TaskNode("FinalNorm", "LN", weight_id="final_norm", weight_size=shape.dim * 4,
+                                attrs=_weight_attrs(final, shape.dim, 4), allowed=get_op_allowed("LN")))
+            g.add_edge(f"L{shape.layer_num-1}_Add2", "FinalNorm")
+            tp = cfg["tp_ffn_effective"]
+            width = shape.vocab_size // tp
+            for i in range(tp):
+                name = f"LM_HEAD_s{i}"
+                attrs = dict(final, ffn_shard=i, vocab_shard=width)
+                g.add_node(TaskNode(name, "LM_HEAD", weight_id=name, weight_size=shape.dim * width * 2,
+                                    attrs=_weight_attrs(attrs, shape.dim * width, 2),
+                                    allowed=get_op_allowed("FFN_W1")))
+                g.add_edge("FinalNorm", name)
         return g
 
 

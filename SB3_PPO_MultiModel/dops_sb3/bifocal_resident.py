@@ -79,9 +79,9 @@ class ResidentBifocal(ContinuousBifocal):
         return cached
 
 
-def propose(case, params):
+def propose(case, params, environment=ENV):
     b, p, d = case
-    evaluator = bifocal_evaluator(params, 0, b, p, d, ENV, scheduler_class=ResidentBifocal)
+    evaluator = bifocal_evaluator(params, 0, b, p, d, environment, scheduler_class=ResidentBifocal)
     snapshot = cold_snapshot(evaluator, p, b, d)
     _, plans, stats = bifocal_batch(evaluator, snapshot, params, p, d, d, 4,
                                     save_plans=True, record_traffic=True)

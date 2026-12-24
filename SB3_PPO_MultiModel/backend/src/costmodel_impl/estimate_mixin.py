@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from .shared import *
-from .npu_backends import *
-from .pim_backends import *
+import math
+from typing import Any, Dict
+from dtype_utils import dtype_bytes
 
 class CostModelEstimateMixin:
     def _node_opt(self, node) -> Dict[str, Any]:
@@ -263,6 +263,9 @@ class CostModelEstimateMixin:
         w_den = float(self._weight_density_for_compute(node))
         a_den = float(self._activation_density_for_compute(node, phase))
 
+        if name == "LM_HEAD":
+            return float(2 * b * q_len * D * attrs["vocab_shard"])
+
         # 1) LayerNorm
         if name == 'LN' and D > 0:
             return float(b * q_len * D * C_LN) * a_den
@@ -272,7 +275,8 @@ class CostModelEstimateMixin:
             out_dim = q_dim if name == 'Q' else kv_dim
             if out_dim <= 0:
                 return default
-            return float(C_MATMUL * D * out_dim * b * q_len) * w_den * a_den
+            norm = 5 * b * q_len * out_dim if attrs.get("qk_norm") else 0
+            return float(C_MATMUL * D * out_dim * b * q_len) * w_den * a_den + norm
 
         # 3) QK^T
         if name == 'QK' and qh > 0 and (hd > 0):
@@ -400,6 +404,8 @@ class CostModelEstimateMixin:
             active = max(1.0, float(moe_active))
             base = moe_top_k / active
             return min(1.0, base * max(1.0, imbalance))
+        if name == "LM_HEAD":
+            return to_bytes(b * q_len * D), to_bytes(b * q_len * attrs["vocab_shard"])
         if name == 'LN' and D > 0:
             elems = dens_store * (b * q_len * D)
             return (to_bytes(elems), to_bytes(elems))
@@ -449,7 +455,7 @@ class CostModelEstimateMixin:
             elems = dens_store * (b * q_len * D)
             return (to_bytes(elems), to_bytes(elems))
         if name == 'QK' and qh > 0 and (hd > 0):
-            q_read = dens_store * (b * q_len * q_dim)
+            q_read = dens_store * (b * q_len * (q_dim + (kv_dim if attrs.get("read_current_kv") else 0)))
             write_elems = dens_store * (b * qh * attn_pairs)
             return (to_bytes(q_read), to_bytes(write_elems))
         if name in ('SOFTMAX', 'ATTN_SOFTMAX') and qh > 0:
@@ -457,6 +463,8 @@ class CostModelEstimateMixin:
             return (to_bytes(elems), to_bytes(elems))
         if name == 'SV' and qh > 0 and (hd > 0):
             attn_read = dens_store * (b * qh * attn_pairs)
+            if attrs.get("read_current_kv"):
+                attn_read += b * q_len * kv_dim
             out_elems = dens_store * (b * qh * q_len * hd)
             return (to_bytes(attn_read), to_bytes(out_elems))
         if name in ('K_WRITE', 'V_WRITE'):
@@ -481,111 +489,3 @@ class CostModelEstimateMixin:
             elems = b * q_len * D
             return (to_bytes(elems), to_bytes(elems))
         return (0, 0)
-    
-    def node_device_cost(self, node: TaskNode, dev: DeviceSpec, label: PlanLabel, batch: int, seq_len: int, phase: str) -> float:
-        attrs = getattr(node, 'attrs', {}) or {}
-        time_scale = float(self._time_scale_hint(node, getattr(dev, 'type', '')))
-        kv_in_pim = getattr(label, 'kv_in_pim', False)
-
-        b = int(batch or attrs.get('batch', 1) or 1)
-        D = int(attrs.get('dim', 0) or 0)
-        Hf = int(attrs.get('ffn_dim', attrs.get('hidden_dim', 0)) or 0)
-        qh = int(attrs.get('q_heads', attrs.get('n_head', attrs.get('kv_heads', 0))) or 0)
-        kvh = int(attrs.get('kv_heads', attrs.get('n_kv_heads', qh)) or 0)
-        hd = int(attrs.get('head_dim', D // max(qh, 1)) or 0)
-
-        q_dim = int(attrs.get('q_dim', qh * hd) or 0)
-        kv_dim = int(attrs.get('kv_dim', kvh * hd) or 0)
-        o_dim = int(attrs.get('o_dim', qh * hd) or 0)
-
-        q_len = seq_len if str(phase) == 'prefill' else 1
-        causal = bool(attrs.get('causal', True))
-
-        # NOTE: kv_len is an "effective keys per query" approximation (avg over sparsity / masking).
-        pairs = int(self._attention_pairs(node, seq_len, phase, causal=causal))
-        if str(phase) == 'prefill':
-            kv_len = max(1, int(math.ceil(pairs / max(1, int(q_len)))))
-        else:
-            kv_len = max(1, int(pairs))
-
-        aspec = self._node_opt(node).get('attention_sparsity')
-        pat = str(aspec.get('pattern', 'dense')).lower() if isinstance(aspec, dict) else 'dense'
-
-        # ------------------------------------------------------------------
-        # CPU
-        # ------------------------------------------------------------------
-        if dev.type == 'cpu':
-            rd, wr = self.estimate_activation_bytes(node, batch, seq_len, phase)
-            mem_t = float(self.mem_time(int(rd + wr), dev))
-
-            flops = float(self.estimate_flops(node, batch, seq_len, phase))
-            compute_t = float(self.flop_time(flops, dev))
-            return max(compute_t, mem_t) * time_scale
-
-        # ------------------------------------------------------------------
-        # NPU 
-        # ------------------------------------------------------------------
-        if dev.type == 'npu':
-            self._ensure_backend_impls()
-
-            # Common memory lower bound
-            rd, wr = self.estimate_activation_bytes(node, batch, seq_len, phase)
-            mem_t = float(self.mem_time(int(rd + wr), dev))
-
-            raw_key = str(getattr(node, 'name', '') or getattr(node, 'id', '') or '')
-            op_key = _normalize_npu_op_key(raw_key)
-            ctx = _instantiate_context(NpuOpContext,
-                op_key=op_key,
-                attrs=attrs,
-                batch=int(b),
-                seq_len=int(seq_len),
-                phase=str(phase),
-                q_len=int(q_len),
-                kv_len=int(kv_len),
-                dim=int(D),
-                ffn_dim=int(Hf),
-                q_heads=int(qh),
-                kv_heads=int(kvh),
-                head_dim=int(hd),
-                q_dim=int(q_dim),
-                kv_dim=int(kv_dim),
-                o_dim=int(o_dim),
-                causal=bool(causal),
-                attn_pattern=str(pat),
-                mem_s=float(mem_t),
-            )
-            t = float(self._npu_backend_impl.estimate_s(self, node, dev, ctx))
-            overhead = float(self.kernel_launch_overhead_s(op_key, dev, phase=str(phase)))
-            return float(t) + float(overhead)
-
-        # ------------------------------------------------------------------
-        # PIM
-        # ------------------------------------------------------------------
-        if dev.type == 'pim':
-            self._ensure_backend_impls()
-
-            op_key = (str(getattr(node, 'name', '') or '')).strip().lower()
-            raw_key = str(getattr(node, 'name', '') or getattr(node, 'id', '') or '')
-            op_key_ovh = _normalize_npu_op_key(raw_key)
-            ctx = _instantiate_context(PimOpContext,
-                op_key=op_key,
-                attrs=attrs,
-                batch=int(b),
-                seq_len=int(seq_len),
-                phase=str(phase),
-                dim=int(D),
-                n_heads=int(qh),
-                n_kv_heads=int(kvh),
-                ffn_dim=int(Hf),
-                kv_in_pim=bool(kv_in_pim),
-            )
-            t = float(self._pim_backend_impl.estimate_s(self, node, dev, label, ctx))
-            overhead = float(self.kernel_launch_overhead_s(op_key_ovh, dev, phase=str(phase), time_scale=float(time_scale)))
-            return float(t) * float(time_scale) + float(overhead)
-
-        return 0.0
-
-
-    def activation_read_time_pim(self, activation_bytes_nd: int) -> float:
-        self._ensure_backend_impls()
-        return float(self._pim_backend_impl.activation_read_s(self, int(activation_bytes_nd or 0)))

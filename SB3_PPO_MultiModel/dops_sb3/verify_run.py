@@ -11,13 +11,16 @@ from stable_baselines3 import PPO
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from .env import PlacementEnv
-from .execution import model_shapes
+from .execution import ROOT, model_shapes
 from .train import evaluate_policy, evaluate_workloads, write_json
 
 
 def verify_run(out, workers=1):
     summary = json.loads((out / "summary.json").read_text())
     experiment = json.loads((out / "experiment.json").read_text())
+    environment = experiment.get("environment", "configs/environment.json")
+    if json.loads((ROOT / environment).read_text()) != json.loads((out / "environment_config.json").read_text()):
+        raise ValueError("Saved environment differs from the current hardware or timing configuration")
     record_token_times = experiment.get("record_token_times", False)
     with (out / "progress.csv").open() as f:
         rows = list(csv.DictReader(f))
@@ -37,14 +40,14 @@ def verify_run(out, workers=1):
         if "model_variant" in workloads["train"][0]:
             assert json.loads((out / "model_shapes.json").read_text()) == model_shapes(workloads["train"] + workloads["heldout"])
             assert sum(summary["model_episode_counts"].values()) == summary["complete_episodes"]
-        env = PlacementEnv(variant=summary["variant"], workloads=workloads["train"] + workloads["heldout"],
+        env = PlacementEnv(environment=environment, variant=summary["variant"], workloads=workloads["train"] + workloads["heldout"],
                            normalizations=summary["normalization_by_workload_s"],
                            reward_normalizations=summary.get("reward_normalization_by_workload_s"),
                            max_refresh_interval=workloads.get("max_refresh_interval"),
                            record_token_times=record_token_times,
                            model_heads=experiment.get("model_heads", False))
     else:
-        env = PlacementEnv(normalization_s=summary["normalization_s"], variant=summary.get("variant", "A"),
+        env = PlacementEnv(environment=environment, normalization_s=summary["normalization_s"], variant=summary.get("variant", "A"),
                            record_token_times=record_token_times)
 
     def assess(model):

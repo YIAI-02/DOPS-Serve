@@ -381,7 +381,7 @@ class BifocalScheduler(HEFTScheduler):
 
         t_read_src = 0.0
         if str(getattr(src, 'type', '') or '').lower() == 'pim':
-            t_read_src = float(self.cost.activation_read_time_pim(int(size_nd)))
+            t_read_src = float(self.cost.pim_read_time(int(size_nd), src))
 
         base = float(t_conv_src + t_read_src)
         topo = normalize_topology(getattr(self.cluster, 'topology', None))
@@ -644,13 +644,19 @@ class BifocalScheduler(HEFTScheduler):
         rep_pim = self._rep_device_by_type("pim")
 
         # Representative pool used for *future* nodes.
-        rep_by_type: Dict[str, Optional[DeviceSpec]] = {"npu": rep_npu, "pim": rep_pim}
+        representatives = []
 
         # Collect per-node allowed type options for the (h-1) future nodes.
         type_options: List[List[str]] = []
         for nid in chain[1:]:
             node = g.nodes[nid]
             opts: List[str] = []
+            # TP4 固定映射时，后继算子只在所属 rank 上前瞻。
+            shard = node.attrs.get("head_shard", node.attrs.get("ffn_shard"))
+            pim = (self.cluster.devices[self.label.tp_pims[shard]]
+                   if self.label.tp_pims and shard is not None else rep_pim)
+            rep_by_type = {"npu": rep_npu, "pim": pim}
+            representatives.append(rep_by_type)
             for t in ("npu", "pim"):
                 rep = rep_by_type.get(t)
                 if rep is None:
@@ -674,7 +680,7 @@ class BifocalScheduler(HEFTScheduler):
             devs: List[DeviceSpec] = [first_dev]
 
             valid = True
-            for t in types_combo:
+            for t, rep_by_type in zip(types_combo, representatives):
                 rep = rep_by_type.get(t)
                 if rep is None:
                     valid = False

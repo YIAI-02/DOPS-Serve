@@ -54,7 +54,8 @@ def test_fixed_plan_reuses_each_cold_segment(monkeypatch):
 def test_rank_uses_only_three_fixed_warm_rounds(tmp_path, monkeypatch):
     from dops_sb3 import bifocal_warm_search as scan
 
-    def fake(method, *args, fixed_plan, keep_plans, params):
+    def fake(method, *args, fixed_plan, keep_plans, params, environment):
+        assert environment == ENV
         assert args == (4, 128, 16, 3) and fixed_plan and keep_plans
         totals = [10, 30, 30, 30] if method == "PD" else [200, 18, 24, 21]
         for i, t in enumerate(totals):

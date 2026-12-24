@@ -12,9 +12,9 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from itertools import product
 from pathlib import Path
 
-from .bifocal_pd import pd_batch
+from .bifocal_pd import pd_batch, shared_batch
 from .bifocal_search import bifocal_batch, bifocal_evaluator
-from .execution import ROOT, cold_snapshot, ensure_new_output, make_evaluator
+from .execution import HARDWARE, OPERATORS, ROOT, SharedPlacement, cold_snapshot, ensure_new_output, make_evaluator
 
 ENV = "configs/atlas16_tp4.json"
 PARAMS = json.loads((ROOT / "configs/bifocal_atlas_scan.json").read_text())["C78"]
@@ -22,21 +22,32 @@ GRID = list(product([1, 2, 4, 8, 16], [16, 32, 64, 128, 256, 512, 1024, 2048], [
 
 
 def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fixed_plan=False,
-            params=PARAMS, initial_plans=None):
-    if method == "PD":
-        evaluator = make_evaluator(environment=ENV, workload=dict(batch=batch, prefill_len=prompt, decode_len=decode))
+            params=PARAMS, initial_plans=None, environment=ENV):
+    if method in ("PD", "PPO"):
+        evaluator = make_evaluator(environment=environment, workload=dict(batch=batch, prefill_len=prompt, decode_len=decode))
     elif method in ("C78", "Bifocal"):
-        evaluator = bifocal_evaluator(params, 0, batch, prompt, decode, ENV)
+        evaluator = bifocal_evaluator(params, 0, batch, prompt, decode, environment)
     else:
         raise ValueError(method)
     snapshot = cold_snapshot(evaluator, prompt, batch, decode)
     scheduler = snapshot.scheduler
     cold_plans = initial_plans
+    if method == "PPO":
+        shared = SharedPlacement(evaluator)
+        steps = [0, *range(1, decode + 1, 4)]
+        actions = params["actions"]
+        width = len(OPERATORS)
+        if len(actions) != len(steps) * width:
+            raise ValueError("PPO and Bifocal need the same decision interval")
+        cold_plans = [{"step": step, "plan": shared.plan(actions[i*width:(i+1)*width])}
+                      for i, step in enumerate(steps)]
     for index in range(warm_rounds + 1):
         start = snapshot.now
         before = {dev: c.used for dev, c in scheduler.buffer.device_cache.items()}
         if method == "PD":
             times, plans, stats = pd_batch(evaluator, snapshot, prompt, decode)
+        elif method == "PPO":
+            times, plans, stats = shared_batch(evaluator, snapshot, prompt, decode, cold_plans)
         else:
             scheduler.clear_decode_context()
             save_cold = fixed_plan and index == 0
@@ -68,12 +79,12 @@ def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fix
         yield row
 
 
-def run_case(out, method, case, warm_rounds, save_plans=False, fixed_plan=False):
+def run_case(out, method, case, warm_rounds, save_plans=False, fixed_plan=False, environment=ENV):
     b, p, d = case
     name = f"b{b}_p{p}_d{d}_{method}"
     begin = time.monotonic()
     with (out / (name + ".jsonl")).open("x") as log:
-        for row in batches(method, b, p, d, warm_rounds, keep_plans=save_plans, fixed_plan=fixed_plan):
+        for row in batches(method, b, p, d, warm_rounds, keep_plans=save_plans, fixed_plan=fixed_plan, environment=environment):
             if save_plans:
                 with gzip.open(out / f"{name}_r{row['round']}.json.gz", "wt") as stream:
                     json.dump(row.pop("plans"), stream)
@@ -83,9 +94,9 @@ def run_case(out, method, case, warm_rounds, save_plans=False, fixed_plan=False)
     return name
 
 
-def run_pair(out, case, warm_rounds, save_plans, fixed_plan=False):
+def run_pair(out, case, warm_rounds, save_plans, fixed_plan=False, environment=ENV):
     for method in ("PD", "C78"):
-        run_case(out, method, case, warm_rounds, save_plans, fixed_plan)
+        run_case(out, method, case, warm_rounds, save_plans, fixed_plan, environment)
     return case
 
 
@@ -135,7 +146,9 @@ def main():
     parser.add_argument("--save-plans", action="store_true", help="另存每轮完整计划")
     parser.add_argument("--fixed-plan", action="store_true", help="热启动沿用第 0 轮的分阶段分配和执行顺序")
     parser.add_argument("--case", type=int, nargs=3, metavar=("BS", "P", "D"), action="append")
+    parser.add_argument("--hardware", choices=HARDWARE)
     args = parser.parse_args()
+    environment = HARDWARE.get(args.hardware, ENV)
     if os.getenv("PYTHONHASHSEED") != "0":
         parser.error("请设置 PYTHONHASHSEED=0")
     if args.warm_rounds < 1 or args.workers < 1:
@@ -146,10 +159,10 @@ def main():
     out = ensure_new_output(args.out)
     out.mkdir(parents=True, exist_ok=False)
     spec = dict(cases=cases, params=PARAMS, seed=0, refresh_interval=4, warm_rounds=args.warm_rounds,
-                fixed_plan=args.fixed_plan, environment=json.loads((ROOT / ENV).read_text()))
+                fixed_plan=args.fixed_plan, environment=json.loads((ROOT / environment).read_text()))
     (out / "spec.json").write_text(json.dumps(spec, indent=2))
     with ProcessPoolExecutor(args.workers) as pool:
-        jobs = [pool.submit(run_pair, out, case, args.warm_rounds, args.save_plans, args.fixed_plan) for case in cases]
+        jobs = [pool.submit(run_pair, out, case, args.warm_rounds, args.save_plans, args.fixed_plan, environment) for case in cases]
         for i, job in enumerate(as_completed(jobs), 1):
             print("completed", i, len(cases), job.result(), flush=True)
     write_tables(out, cases, args.warm_rounds)

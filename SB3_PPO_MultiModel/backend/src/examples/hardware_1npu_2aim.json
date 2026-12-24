@@ -17,8 +17,7 @@
         "type": "npu",
         "tflops": 280.0,
         "mem_bw_GBs": 819.2,
-        "mem_capacity_GB": 16.0,
-        "llmcompass_device": "A100_80GB_fp16"
+        "mem_capacity_GB": 16.0
       },
       {
         "name": "PIM0",

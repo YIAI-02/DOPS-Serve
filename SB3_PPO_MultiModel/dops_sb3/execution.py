@@ -12,6 +12,18 @@ DECODE_LENGTH = 64
 REFRESH_TOKENS = 4
 MODEL_FIELDS = ("layer_num", "hidden_dim", "intermediate_dim", "q_head_num", "kv_head_num")
 MODEL_VARIANTS = ("1.8b", "7b", "14b")
+QWEN3 = ("qwen3-4b", "qwen3-8b", "qwen3-14b")
+HARDWARE = {name: f"configs/{name}.json" for name in ("system1", "system2")}
+DEFAULT_ENV = HARDWARE["system1"]
+
+
+def environment_path(hardware=None, model_variant=None):
+    if hardware is not None:
+        if model_variant is not None and model_variant not in QWEN3:
+            raise ValueError("Use qwen3-4b, qwen3-8b or qwen3-14b for System 1/2")
+        return HARDWARE[hardware]
+    # 旧三模型只能沿用原 TP2 配置，1.8B 仅有两个 KV 头。
+    return DEFAULT_ENV if model_variant in QWEN3 else "configs/environment.json"
 
 
 def refresh_stride(decode_length, max_refresh_interval=None):
@@ -37,13 +49,13 @@ EPISODE_STEPS = SEGMENTS * len(OPERATORS)
 
 
 def make_evaluator(model_variant=None, *, environment=None, workload=None):
-    path = ROOT / (environment or "configs/environment.json")
-    return FixedPlacementEvaluator(ROOT / "backend", path, {}, 0,
+    path = ROOT / (environment or environment_path(model_variant=model_variant))
+    return FixedPlacementEvaluator(ROOT / "backend", path,
                                    model_variant=model_variant, workload=workload)
 
 
 def model_shapes(workloads):
-    return {variant: json.loads((ROOT / "backend/configs" / f"qwen_{variant}_shape.json").read_text())
+    return {variant: json.loads((ROOT / "backend/configs" / f"{variant if variant in QWEN3 else 'qwen_' + variant}_shape.json").read_text())
             for variant in dict.fromkeys(w["model_variant"] for w in workloads if "model_variant" in w)}
 
 
@@ -59,7 +71,10 @@ def workload_key(workload):
     key = f"p{workload['prefill_len']}_b{workload['batch']}"
     if "decode_len" in workload:
         key = f"{key}_d{workload['decode_len']}"
-    return f"qwen_{workload['model_variant']}_{key}" if "model_variant" in workload else key
+    variant = workload.get("model_variant")
+    if variant in QWEN3:
+        return f"{variant}_{key}"
+    return f"qwen_{variant}_{key}" if variant else key
 
 
 def cold_snapshot(evaluator, prompt_length=PROMPT_LENGTH, batch=1, decode_length=DECODE_LENGTH):
@@ -87,6 +102,8 @@ class SharedPlacement:
             shard = int(node.attrs.get("head_shard", node.attrs.get("ffn_shard", 0)))
             if op in OPERATORS:
                 source = op
+            elif op == "LM_HEAD":
+                source = "FFN_W2"
             elif op == "SOFTMAX":
                 source = "QK"
             elif op == "SWIGLU":

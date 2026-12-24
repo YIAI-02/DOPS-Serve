@@ -8,6 +8,10 @@
   "tp_qkv": 2,
   "tp_ffn": 2,
   "hardware_json": "../backend/src/examples/hardware_1npu_2aim.json",
+  "fast_model": {
+    "npu": {"min_util": 0.5, "max_util": 0.8, "flops_low": 50000000.0, "flops_high": 5000000000000.0, "knee_flops": 10000000000.0, "slope": 3, "launch_us": 0, "prefill_scale": 0.5, "by_op_us": {}},
+    "pim": {"min_util": 0.3, "max_util": 0.4, "flops_low": 50000000.0, "flops_high": 5000000000000.0, "knee_flops": 150000000.0, "slope": 3, "launch_us": 0, "prefill_scale": 1}
+  },
   "npu_backend": "fast",
   "pim_fast_mode": true,
   "weight_source": "host",

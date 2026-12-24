@@ -1,0 +1,131 @@
+{
+  "model_family": "qwen",
+  "model_variant": "qwen3-4b",
+  "dtype": "fp16",
+  "batch": 4,
+  "prefill_len": 128,
+  "decode_len": 16,
+  "tp_qkv": 4,
+  "tp_ffn": 4,
+  "kv_block_tokens": 16,
+  "fast_model": {
+    "npu": {
+      "min_util": 0.5,
+      "max_util": 0.8,
+      "flops_low": 50000000.0,
+      "flops_high": 5000000000000.0,
+      "knee_flops": 10000000000.0,
+      "slope": 3,
+      "launch_us": 4,
+      "prefill_scale": 0.5,
+      "by_op_us": {
+        "LN": 3,
+        "Softmax": 0.25,
+        "SwiGLU": 3,
+        "Add": 3
+      },
+      "bw_util": 1.0
+    },
+    "pim": {
+      "min_util": 0.3,
+      "max_util": 0.4,
+      "flops_low": 50000000.0,
+      "flops_high": 5000000000000.0,
+      "knee_flops": 150000000.0,
+      "slope": 3,
+      "launch_us": 1,
+      "prefill_scale": 1,
+      "bw_util": 1.0
+    }
+  },
+  "npu_backend": "fast",
+  "pim_fast_mode": true,
+  "weight_source": "host",
+  "weight_format": "ND",
+  "weight_load_compute_overlap_ratio": 1.0,
+  "pim_weight_load_overlap_ratio": 0.5,
+  "dump_graph": false,
+  "simulation_log_file": "/dev/null",
+  "hardware": {
+    "topology": "switch",
+    "bandwidth_unit": "GB/s",
+    "link_bw_GBs": 16,
+    "link_defaults": {
+      "latency_us": 2,
+      "flit_size_B": 0
+    },
+    "runtime_capacity_ratio": 1.0,
+    "devices": [
+      {
+        "name": "CPU0",
+        "type": "cpu",
+        "tflops": 0.001,
+        "mem_bw_GBs": 32768,
+        "mem_capacity_GB": 8192
+      },
+      {
+        "name": "Ascend_310P3_NPU0",
+        "type": "npu",
+        "tflops": 70,
+        "mem_bw_GBs": 204,
+        "mem_capacity_GB": 43.240234375,
+        "freq_ghz": 1.15
+      },
+      {
+        "name": "PIM0",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 1.6763806343078613,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 1800000000
+        }
+      },
+      {
+        "name": "PIM1",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 1.6763806343078613,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 1800000000
+        }
+      },
+      {
+        "name": "PIM2",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 1.6763806343078613,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 1800000000
+        }
+      },
+      {
+        "name": "PIM3",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 1.6763806343078613,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 1800000000
+        }
+      }
+    ],
+    "shared_pim_port": true
+  },
+  "pin_tp_shards": true,
+  "qk_sv_same_device": false
+}

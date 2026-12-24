@@ -29,6 +29,8 @@ NPU_WEIGHT_TARGET_FORMAT_BY_OP = {
     "FFN_W1": "ZN",
     "FFN_W3": "ZN",
     "FFN_W2": "ZZ",
+    "LN": "ND",
+    "LM_HEAD": "ZN",
     "MOE_ROUTER": "ZN",
  }
 # Format size multipliers (alignment/packing overhead modeling)
@@ -41,33 +43,8 @@ FORMAT_SIZE_MULTIPLIER = {
     "DUAL": 1.0,
 }
 
-# -----------------------------------------------------------------------------
-# Overlap controls (runtime-configurable; keep hardware/runtime bandwidth knobs
-# in hardware JSON or runtime_models/*.json only)
-# -----------------------------------------------------------------------------
-# 0.0 => fully serial L1/L2, 1.0 => full overlap between L1(host->PIM comm)
-# and L2(local ND/NZ -> PIM-OPT conversion/programming).
-PIM_WEIGHT_LOAD_OVERLAP_RATIO: float = 0.5
-
-# 0.0 => f 1.0 => full overlap between load stage L
-# and compute stage C for weight-bearing operators.
-WEIGHT_LOAD_COMPUTE_OVERLAP_RATIO: float = 1.0
-NPU_RUNTIME_MODEL_DIR_CANDIDATES = (
-    "./run_time_model",
-    "./runtime_models",
-)
-NPU_RUNTIME_MODEL_DIR = "./run_time_model"
-# “latency = transfer + convert” serial or overlap (0~1)
-NONOVERLAP_TIME = 0.5
-
-# PIM capacity allocation factor
-PIM_STATIC_ALLOC_RATIO: float = 1.0
 PIM_RUNTIME_LRU_THRESHOLD: float = 0.95
 
-# =========================
-# PIM weight preload control
-# =========================
-ENABLE_PIM_WEIGHT_PRELOAD: bool = False
 # =========================
 # Operator device constraints
 # =========================
@@ -182,126 +159,3 @@ SCHED_DECODE_AMORT_ENABLE = True
 SCHED_DECODE_AMORT_ALPHA = 1
 SCHED_DECODE_AMORT_RMIN = 1
 SCHED_DECODE_AMORT_REUSE_PROB = 1.0
-# -------------------------------------------------------------------------------------------------
-# Peak compute utilization model 
-# -------------------------------------------------------------------------------------------------
-CPU_FALLBACK_TFLOPS = 1e-3  # 1 GFLOP/s
-COMPUTE_UTILIZATION = {
-    # Device-name based overrides (match prefix in hardware.json "name")
-    #   - name="Ascend_910B_NPU0" -> key "Ascend_910B"
-    #   - name="A100_GPU0"        -> key "A100"
-    'by_device_name': {
-
-        'Ascend_910B': {
-            'enabled': True,
-            'curve': 'sigmoid',
-            'min_util': 0.5,
-            'max_util': 0.8,
-            'flops_low': 5e7,
-            'flops_high': 5e12,
-            'knee_flops': 1.0e10,
-            'slope': 3.0,
-        },
-        'pim': {
-            'enabled': True,
-            'curve': 'sigmoid',
-            'min_util': 0.3,
-            'max_util': 0.4,
-            'flops_low': 5e7,
-            'flops_high': 5e12,
-            'knee_flops': 1.5e8,
-            'slope': 3.0,
-        },
-    },
-}
-
-
-
-# -------------------------------------------------------------------------------------------------
-# NPU/GPU kernel launch (software/runtime) overhead model
-# -------------------------------------------------------------------------------------------------
-KERNEL_LAUNCH_OVERHEAD = {
-    # Device-name based overrides (match prefix in hardware.json "name")
-    #   - name="Ascend_910B_NPU0" -> key "Ascend_910B"
-    #   - name="A100_GPU0"        -> key "A100"
-    'by_device_name': {
-        'Ascend_910B': {
-            'enabled': False,
-            'apply_backends': ['fast'],
-            'phase_scale': {
-                'prefill': 0.5,
-                'decode': 1.0,
-            },
-            'scale_by_time_scale': False,
-            'default_us': 0.0,
-            'by_category_us': {
-                'norm': 3.0,
-                'softmax': 0.25,
-                'activation': 3.0,
-                'elem': 3.0,
-                'gemm': 4.0,
-            },
-            'by_op_us': {
-                'ln': 3.0,
-                'gelu': 3.0,
-                'softmax': 0.25,
-                'q_proj': 4.0,
-            },
-        },
-
-        'A100': {
-            'enabled': False,
-            'apply_backends': ['fast'],
-            'phase_scale': {
-                'prefill': 1.0,
-                'decode': 1.0,
-            },
-
-            'scale_by_time_scale': False,
-            'default_us': 0.0,
-            'by_category_us': {
-                'norm': 54.0,        
-                'softmax': 11.6,
-                'activation': 19.5,
-                'elem': 29.0,
-                'gemm': 22.0,
-            },
-
-            'by_op_us': {
-                'score': 37.8,
-                'output': 22.0, 
-                'ffn_up': 27.3,
-                'ffn_gate': 29.5,
-                'ffn_down': 26.6,
-                'add': 15.5,
-                'swiglu': 18.7,
-            },
-        },
-        
-        'Aim PIM': {
-            'enabled': False,
-            'apply_backends': ['fast'],
-            'phase_scale': {
-                'prefill': 1.0,
-                'decode': 1.0,
-            },
-            'scale_by_time_scale': False,
-
-            'default_us': 0.0,
-            'by_category_us': {
-                'norm': 0.0,
-                'softmax': 0.0,
-                'activation': 0.0,
-                'elem': 0.0,
-                'gemm': 0.0,
-            },
-            'by_op_us': {
-                'ln': 0.0,
-                'gelu': 0.0,
-                'softmax': 0.0,
-                'q_proj': 0.0,
-            },
-        },
-    },
-}
-

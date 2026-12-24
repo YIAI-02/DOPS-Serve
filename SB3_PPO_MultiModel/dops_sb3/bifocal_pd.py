@@ -20,10 +20,17 @@ def pd_batch(evaluator, snapshot, prompt, decode):
     shared = SharedPlacement(evaluator)
     # 沿用 train.baselines 的 prefill_npu_decode_pim，KV 和缓存跨阶段保留。
     plans = [{"step": i, "plan": shared.plan([i] * len(OPERATORS))} for i in (0, 1)]
+    return shared_batch(evaluator, snapshot, prompt, decode, plans)
+
+
+def shared_batch(evaluator, snapshot, prompt, decode, plans):
+    by_step = {entry["step"]: entry["plan"] for entry in plans}
     times, stats = [], []
     for step in range(decode + 1):
+        if step in by_step:
+            plan = by_step[step]
         phase = "decode" if step else "prefill"
-        result = evaluator.evaluate(snapshot, plans[int(step > 0)]["plan"], phase,
+        result = evaluator.evaluate(snapshot, plan, phase,
                                     request_shape(snapshot, phase, prompt), inplace=True)
         times.append(result.duration_s * 1000)
         traffic = Counter()
