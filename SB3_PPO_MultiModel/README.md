@@ -1,3 +1,42 @@
+## 2026-12-24 · Prefill 和 Decode 分别选择前瞻参数
+
+[分阶段扫描](dops_sb3/bifocal_phase_grid.py) 复用下文的 Qwen3-4B FP16、TP4、310P3 与四颗 ATLAS 的 Fast 环境和驻留规划。一次冷启动预热后，按三次固定计划的 Prefill 加完整 Decode 热均时延排序。保留 QK 与 SV 独立分配、KV 释放、缓存逐出和再次加载。未包含嵌入层、输出头或采样。
+
+- 两阶段分别从 S007 (h=3, γ=0.15)、R012 (2, 0.05)、R016 (2, 0.2)、R023 (2, 0.8) 选择。λ=0.25、plan_hint_max=3、eta=1、amort_alpha=1。候选必须实际调用前瞻，R000 (2, 0) 与 PD 只做对照。
+- 每个工况先用四组参数各生成一整套计划，再交叉选择 Prefill 和每 4 个 token 一段的 Decode 计划。保留每段的物理分配及执行顺序。混合计划从空缓存重新跑完整四轮，不直接相加各阶段原有时延。换 Prefill 后没有重新搜索依赖其缓存状态的 Decode 计划。
+- 52 个工况覆盖 D16 的 40 个网格点、D32 的 10 个输入边界点，以及 BS4、输入 128 的 D32 和 D64。复用了同配置的 40 份 R016 和 42 份 R000，所有 PD 时间和流量记录都与复测一致。共评估 208 份同参数和 624 份混合计划。对各工况的最快前瞻计划，用另一逐节点执行入口核查 4,432 个阶段，时间和加载字节一致。
+
+| 前瞻参数 | 快于 PD | 快于 R000 | 等权平均降幅 vs PD | 等权平均降幅 vs R000 | 合计降幅 vs PD | 合计降幅 vs R000 |
+|---|---:|---:|---:|---:|---:|---:|
+| 两阶段固定 R023 | 52/52 | 7/52 | 23.59% | −4.51% | 34.51% | 12.74% |
+| 每个工况从 16 组中选最快 | 52/52 | 7/52 | 24.81% | −2.90% | 35.00% | 13.38% |
+
+等权平均先算每个工况的相对降幅再取平均，合计降幅用每个工况各跑一次的总时延计算。选择和比较使用同一批工况，尚未做留出验证。R023 是这次扫描中两种口径下最好的固定组合。相对每个工况从四组同参数方案中选最快，允许两阶段异参在 29 个工况继续缩短时延，52 个工况降幅平均 1.00%。
+
+七个超过 R000 的点都使用 R023 / R023，包含 BS16、输入 1024 的 D16，以及 BS4、8、16、输入 2048 的 D16 和 D32。BS4、输入 2048 的 D16 仅快 0.095%。BS16、输入 2048、生成 32 的热均时延为 3,530.42 ms，R000 为 5,527.98 ms。这些工况恰好是 R000 在热启动时仍有权重重载的全部七个点。BS16、输入 2048 时，R000 每轮分别重载 17.33 GB (D16) 和 21.72 GB (D32)，R023 均为零。分配和执行顺序也发生变化，不能把全部差距直接归因于重载。若不计 BS16、输入 2048 的两点，逐工况选优较 R000 的合计降幅仅为 0.25%。这组实验不支持将长输入大批次的结果推广到所有请求。
+
+### 从空目录复现
+
+在 `SB3_PPO_MultiModel` 中用 Bash 执行。以下命令完整生成所有来源，保留默认调度器和原有实验目录。
+
+```bash
+export PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+cases=(--case 4 128 32 --case 4 128 64)
+for b in 1 2 4 8 16; do
+  for p in 16 32 64 128 256 512 1024 2048; do cases+=(--case "$b" "$p" 16); done
+  for p in 16 2048; do cases+=(--case "$b" "$p" 32); done
+done
+for group in lookahead_scan resident_active resident_fixed; do
+  python -m dops_sb3.bifocal_warm_search --resident --workers 24 \
+    --candidates "configs/bifocal_${group}.json" --out "artifacts/repro_${group}" "${cases[@]}"
+done
+python -m dops_sb3.bifocal_phase_grid --workers 24 --out artifacts/repro_look_pairs \
+  --sources artifacts/repro_lookahead_scan artifacts/repro_resident_active artifacts/repro_resident_fixed \
+  --prefill S007 R012 R016 R023 --decode S007 R012 R016 R023
+```
+
+`all.csv` 为每个工况每种组合的三轮明细，`best_by_case.csv` 为逐工况选优结果，`comparison.csv` 汇总固定组合与逐工况选择。固定组合按 52 个工况相对 R000 的平均降幅排序。
+
 ## 2026-12-24 · 容量约束下的 Bifocal 热启动搜索
 
 目标是同一工况固定分配后，三个独立热批次的 Prefill 加全部 Decode 的平均时延。第 0 批只预热，冷启动时延不参与排名。Qwen3-4B FP16，36 层，TP4，seed 0，采用 [310P3 和四颗 ATLAS 的 Fast 模拟环境](configs/atlas16_tp4.json)。以下均为模拟时延，不含主机搜索、嵌入层、输出头和采样。
