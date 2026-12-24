@@ -1,4 +1,4 @@
-"""原版 Bifocal 参数扫描。各工况每个候选只在冷启动时调度，按三轮固定计划的热启动均值排序。"""
+"""原版或驻留感知 Bifocal 参数扫描，按三轮固定计划的热启动均值排序。"""
 from __future__ import annotations
 
 import argparse
@@ -15,11 +15,22 @@ from .bifocal_warm import ENV, PARAMS, batches
 from .execution import ROOT, ensure_new_output
 
 
-def measure(folder, case, name, params):
+def measure(folder, case, name, params, *, resident=False, fixed_plans=None):
     start = time.monotonic()
     rows = []
+    info = {}
+    replay_params = params
+    columns = params or {}
+    if fixed_plans is not None:
+        # 两阶段计划已确定。只用 Decode 参数配置上下文，回放中不再选设备。
+        replay_params = params["decode"]
+        columns = {f"{phase}_{k}": v for phase, knobs in params.items() for k, v in knobs.items()}
+    elif resident and name != "PD":
+        from .bifocal_resident import propose
+        fixed_plans, info = propose(case, params)
+    replay = {"initial_plans": fixed_plans} if fixed_plans is not None else {}
     for row in batches("PD" if name == "PD" else "Bifocal", *case, 3,
-                       fixed_plan=True, keep_plans=True, params=params):
+                       fixed_plan=True, keep_plans=True, params=replay_params, **replay):
         plans = row.pop("plans")
         if not rows:
             first = plans
@@ -30,9 +41,9 @@ def measure(folder, case, name, params):
         rows.append(row)
     assert [r["round"] for r in rows] == [0, 1, 2, 3]
     with gzip.open(folder / f"{name}.json.gz", "xt", compresslevel=2) as f:
-        json.dump(dict(name=name, params=params, plans=first, rounds=rows), f)
+        json.dump(dict(name=name, params=params, plans=first, rounds=rows, **info), f)
     warm = rows[1:]
-    return dict(name=name, **(params or {}), cold_ms=rows[0]["total_ms"],
+    return dict(name=name, **columns, cold_ms=rows[0]["total_ms"],
                 **{f"warm{r['round']}_ms": r["total_ms"] for r in warm},
                 warm_mean_ms=mean(r["total_ms"] for r in warm),
                 warm_prefill_ms=mean(r["prefill_ms"] for r in warm),
@@ -59,6 +70,7 @@ def write_rows(path, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--resident", action="store_true", help="按可驻留权重规划，另起空缓存回放")
     parser.add_argument("--candidates", type=Path, required=True)
     parser.add_argument("--case", type=int, nargs=3, action="append", metavar=("BS", "P", "D"))
     parser.add_argument("--workers", type=int, default=4)
@@ -76,7 +88,7 @@ def main():
     out = ensure_new_output(args.out)
     out.mkdir(parents=True, exist_ok=False)
     spec = dict(params=candidates, cases=cases, seed=0, refresh_interval=4, warm_rounds=3,
-                fixed_plan=True, objective="mean(total_ms[1:4])",
+                fixed_plan=True, resident=args.resident, objective="mean(total_ms[1:4])",
                 environment=json.loads((ROOT / ENV).read_text()))
     (out / "spec.json").write_text(json.dumps(spec, indent=2))
     folders = {c: out / "b{}_p{}_d{}".format(*c) for c in cases}
@@ -84,7 +96,7 @@ def main():
         folder.mkdir()
     records = {c: {} for c in cases}
     with ProcessPoolExecutor(args.workers) as pool, (out / "results.jsonl").open("x") as log:
-        pending = {pool.submit(measure, folders[c], c, k, p): c
+        pending = {pool.submit(measure, folders[c], c, k, p, resident=args.resident): c
                    for c in cases for k, p in {"PD": None, **candidates}.items()}
         for i, f in enumerate(as_completed(pending), 1):
             case = pending[f]

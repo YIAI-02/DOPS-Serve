@@ -21,7 +21,8 @@ PARAMS = json.loads((ROOT / "configs/bifocal_atlas_scan.json").read_text())["C78
 GRID = list(product([1, 2, 4, 8, 16], [16, 32, 64, 128, 256, 512, 1024, 2048], [16, 32, 64, 128, 256, 512]))
 
 
-def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fixed_plan=False, params=PARAMS):
+def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fixed_plan=False,
+            params=PARAMS, initial_plans=None):
     if method == "PD":
         evaluator = make_evaluator(environment=ENV, workload=dict(batch=batch, prefill_len=prompt, decode_len=decode))
     elif method in ("C78", "Bifocal"):
@@ -30,7 +31,7 @@ def batches(method, batch, prompt, decode, warm_rounds, *, keep_plans=False, fix
         raise ValueError(method)
     snapshot = cold_snapshot(evaluator, prompt, batch, decode)
     scheduler = snapshot.scheduler
-    cold_plans = None
+    cold_plans = initial_plans
     for index in range(warm_rounds + 1):
         start = snapshot.now
         before = {dev: c.used for dev, c in scheduler.buffer.device_cache.items()}

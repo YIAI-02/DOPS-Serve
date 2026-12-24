@@ -78,7 +78,8 @@ def key(params):
     return tuple(sorted(params.items()))
 
 
-def bifocal_evaluator(params, seed, batch, prompt_length, reservation, environment, model_variant=None):
+def bifocal_evaluator(params, seed, batch, prompt_length, reservation, environment, model_variant=None,
+                      *, scheduler_class=ContinuousBifocal):
     # 后端通过 from-import 读取常量；同一 worker 的每次试验都更新实际使用的模块。
     for module in (config, scheduler_common, scheduler_bifocal):
         module.SCHED_JOINT_LK_ENABLE = True
@@ -87,9 +88,9 @@ def bifocal_evaluator(params, seed, batch, prompt_length, reservation, environme
     workload = dict(batch=batch, prefill_len=prompt_length, decode_len=reservation)
     evaluator = make_evaluator(model_variant, environment=environment, workload=workload if environment else None)
     base = evaluator.initial.scheduler
-    scheduler = ContinuousBifocal(base.cluster, base.cost, base.label,
-                                 batch=batch, seq_len=prompt_length,
-                                 buffer=base.buffer, rand_seed=seed)
+    scheduler = scheduler_class(base.cluster, base.cost, base.label,
+                                batch=batch, seq_len=prompt_length,
+                                buffer=base.buffer, rand_seed=seed)
     scheduler.reset_state()
     scheduler.set_storage_format_map(dict(base.storage_fmt_map))
     evaluator.initial.scheduler = scheduler

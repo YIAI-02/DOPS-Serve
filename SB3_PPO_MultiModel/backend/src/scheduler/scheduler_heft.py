@@ -7,6 +7,10 @@ class HEFTScheduler(SchedulerBase):
     def __init__(self, cluster: Cluster, cost: CostModel, label: PlanLabel, batch: int, seq_len: int, buffer: GlobalMemoryManager):
         super().__init__(cluster, cost, label, batch, seq_len, buffer)
 
+    def _rank_weight_cached(self, node, dev):
+        # 原版向上排序始终使用冷加载代价。
+        return False
+
     def _avg_compute_cost(self, g: TaskGraph, nid: str, phase: str) -> float:
         node = g.nodes[nid]
         phase_eff = self._node_phase(g, nid, phase)
@@ -31,7 +35,7 @@ class HEFTScheduler(SchedulerBase):
                     node,
                     d,
                     src_storage_fmt=str(stored_fmt),
-                    cached=False,
+                    cached=self._rank_weight_cached(node, d),
                     label=self.label,
                     batch=int(batch_eff),
                     seq_len=int(seq_len_eff),

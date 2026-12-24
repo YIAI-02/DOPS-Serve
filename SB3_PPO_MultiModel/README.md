@@ -1,3 +1,68 @@
+## 2026-12-24 · 容量约束下的 Bifocal 热启动搜索
+
+目标是同一工况固定分配后，三个独立热批次的 Prefill 加全部 Decode 的平均时延。第 0 批只预热，冷启动时延不参与排名。Qwen3-4B FP16，36 层，TP4，seed 0，采用 [310P3 和四颗 ATLAS 的 Fast 模拟环境](configs/atlas16_tp4.json)。以下均为模拟时延，不含主机搜索、嵌入层、输出头和采样。
+
+[驻留规划](dops_sb3/bifocal_resident.py) 用设备当前的缓存预算和扣除 KV、激活、已有权重后的剩余空间判断每个副本。同一权重可以同时驻留在多台设备。可容纳的副本首次放置时，向上排序、最早结束时间、前瞻、复用和摊销偏置都按命中处理。设备端计算、激活通信、集合通信和 KV 仍计时。前瞻沿用原版轻量预测，逐设备扣除链内新增副本，不能预知未来激活峰值。放不下或被逐出后再次访问时，仍走原缓存逻辑。
+
+[真实回放](dops_sb3/bifocal_warm.py) 从独立空缓存开始，保留 Host 权重来源和正常的容量、逐出及重载开销。每批使用同一份 Prefill 和每 4 步一份的 Decode 设备分配与执行顺序。批间释放请求 KV，保留设备权重和时钟。QK 与 SV 可分开。PD 采用相同批次与硬件，Prefill 在 NPU，Decode 在四颗 PIM。
+
+### BS4、输入 128、生成 16
+
+| 计划 | 冷启动 ms | 热 Prefill ms | 热 Decode ms | 热均 ms | 较 PD 时延降幅 |
+|---|---:|---:|---:|---:|---:|
+| PD | 294.847 | 70.721 | 51.524 | 122.245 | 0 |
+| 原版共用参数 B066 | 632.516 | 63.819 | 75.808 | 139.626 | −14.22% |
+| 驻留规划 R000，关闭前瞻 | 444.249 | 49.198 | 50.431 | 99.629 | 18.50% |
+| 驻留规划 R016，开启前瞻 | 282.181 | 52.573 | 53.829 | 106.402 | 12.96% |
+| 驻留规划 S007 Prefill 和 R016 Decode，均开启前瞻 | 283.507 | 50.209 | 53.829 | 104.038 | 14.89% |
+
+分别扫描 [40 组](configs/bifocal_resident_a.json) 和 [36 组](configs/bifocal_resident_b.json)，其中 74 组快于 PD。前瞻深度取 2、3、4，gamma 取 0 至 1 内的 40 个值，lambda 取 0、0.25、1、4，提示上限取 1、3、5、8。两阶段分别按热均值选出前五份不同计划，组合后重新回放 25 组。以上均为本次候选集内的结果。
+
+R000 的 h、gamma、lambda、plan_hint_max、eta、amort_alpha 依次为 2、0、0.25、3、1、1。gamma 为 0 时走原版 HEFT 优先级分支。S035 将最后两项设为 0，在本工况生成完全相同的分配和顺序。R016 仅把 R000 的 gamma 改为 0.2，S007 使用 h=3、gamma=0.15。R000 的 Prefill 有 35/144 组 QK 与 SV 使用不同设备。第 0 批结束后设备合计保留 24,462,622,720 字节权重副本，三轮均无权重重载。
+
+### 固定参数复测
+
+每个工况按相同参数独立生成计划，随后固定回放。D16 网格涵盖 BS 1、2、4、8、16 和输入 16 至 2048 的 8 个二次幂长度。42 个工况另含 BS4、输入 128 的 D32 和 D64，包含参考点。
+
+| 参数与工况 | 快于 PD | 各工况降幅算术平均 | 每个工况各执行一次的合计时延降幅 |
+|---|---:|---:|---:|
+| R000，D16 网格 | 40/40 | 27.99% | 27.77% |
+| R016，D16 网格 | 40/40 | 23.13% | 31.22% |
+| R000，全部 | 42/42 | 27.20% | 27.44% |
+
+R000 在 42 个工况中 Prefill 全部快于 PD，Decode 有 38 个更快。总时延降幅最小为 BS4、输入 128、D64 的 9.34%，最大为 BS4、输入 2048、D16 的 39.44%。有 4 个工况在热批次重载权重，其中 BS16、输入 2048、D16 每轮重载 17.33 GB，时延仍比 PD 低 14.02%。用独立逐节点执行入口核对 R000 与 PD 的 6,224 个步骤，时延及权重加载字节逐步一致。
+
+D16 的 40 个工况中，R000 与 R016 一对一比较时，R000 在 38 个工况更快。另两个都是输入 2048 的大批次。对这两点补做两种 Prefill 与两种 Decode 的四种组合，从空缓存重新评估。BS8 最快的是 R000 Prefill 和 R016 Decode，热均 1,780.772 ms，较 PD 降低 39.27%。BS16 最快的是两阶段都用 R016，热均 3,584.085 ms，较 PD 降低 38.37%，热启动无权重重载。表中的汇总始终使用各自固定的一组参数。
+
+### 复现
+
+在 `SB3_PPO_MultiModel/` 下运行 Bash。每次使用新的输出目录。省略 `--resident` 保留原版调度。每组输出保存参数、分阶段分配与顺序、四轮逐步计时和权重流量。
+
+```bash
+export PYTHONHASHSEED=0 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
+for stage in a b; do
+  python -m dops_sb3.bifocal_warm_search --resident --workers 24 \
+    --candidates configs/bifocal_resident_${stage}.json --out artifacts/repro_${stage}
+done
+python -m dops_sb3.bifocal_pair --sources artifacts/repro_a artifacts/repro_b \
+  --top 5 --workers 12 --out artifacts/repro_pairs
+
+cases=()
+for b in 1 2 4 8 16; do
+  for p in 16 32 64 128 256 512 1024 2048; do cases+=(--case "$b" "$p" 16); done
+done
+python -m dops_sb3.bifocal_warm_search --resident --workers 24 \
+  --candidates configs/bifocal_resident_fixed.json --out artifacts/repro_grid \
+  "${cases[@]}" --case 4 128 32 --case 4 128 64
+python -m dops_sb3.bifocal_warm_search --resident --workers 24 \
+  --candidates configs/bifocal_resident_active.json --out artifacts/repro_active "${cases[@]}"
+for b in 8 16; do
+  python -m dops_sb3.bifocal_pair --sources artifacts/repro_grid artifacts/repro_active \
+    --top 2 --case "$b" 2048 16 --workers 5 --out artifacts/repro_long${b}
+done
+python -m pytest -q tests/test_bifocal_resident.py tests/test_bifocal_warm.py tests/test_atlas16.py
+```
+
 ## 2026-12-24 · 原版 Bifocal 固定分配后的热启动参数搜索
 
 本节只比较同一工况下第 1 至 3 轮的单批平均时延，值越小越好。第 0 轮从空权重缓存开始，生成一次 Prefill 及各个 Decode 段的计划，随后三轮各自使用同样规模的新请求。每轮清空上一批的 KV，沿用各物理设备的权重缓存，复用第 0 轮各阶段的算子分配和执行顺序。时延按每轮实际缓存状态重新计算。每组参数各自初始化，seed 为 0，Decode 每段 4 步。QK、SV 可分别选设备。

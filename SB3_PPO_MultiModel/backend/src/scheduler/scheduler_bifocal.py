@@ -505,6 +505,9 @@ class BifocalScheduler(HEFTScheduler):
             cur = best_x
         return chain
 
+    def _chain_cached_weights(self, g, chain, devs):
+        return {name: self._snapshot_cached_weights(name) for name in {d.name for d in devs}}
+
     def _simulate_chain_finish(
         self,
         g: TaskGraph,
@@ -531,9 +534,7 @@ class BifocalScheduler(HEFTScheduler):
         # Shadow device availability.
         avail_shadow: Dict[str, float] = dict(self.avail)
         # Shadow weight cache (best effort).
-        cached_shadow: Dict[str, set[str]] = {}
-        for d in {d.name for d in devs}:
-            cached_shadow[d] = self._snapshot_cached_weights(d)
+        cached_shadow = self._chain_cached_weights(g, chain, devs)
 
         # First node: finish time is taken from EFT(v,k) estimation; assume its weight
         # becomes cached on its device if it uses weights.
