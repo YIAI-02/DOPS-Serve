@@ -12,6 +12,7 @@ from pathlib import Path
 from statistics import mean
 import time
 
+from .bifocal_admission import measure_admitted
 from .bifocal_warm import ENV, PARAMS, batches
 from .execution import HARDWARE, QWEN3, ROOT, ensure_new_output, model_shapes, refresh_stride, workload_key
 
@@ -66,7 +67,10 @@ def ppo_plans(run, cfg, cases):
     if (dict(saved, model_variant=variant) != cfg or
             shapes.get(variant) != model_shapes([cfg])[variant]):
         raise ValueError("PPO and Bifocal require identical hardware, timing and model shapes")
-    cap = json.loads((run / "workloads.json").read_text()).get("max_refresh_interval")
+    workloads = json.loads((run / "workloads.json").read_text())
+    if "serving" in workloads:
+        raise ValueError("Serving actions are per forward. They cannot be replayed as fixed Decode segments")
+    cap = workloads.get("max_refresh_interval")
     final = json.loads((run / "summary.json").read_text())["final"]["workloads"]
     records = {}
     for b, p, d in cases:
@@ -96,7 +100,8 @@ def write_rows(path, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resident", action="store_true", help="按可驻留权重规划，另起空缓存回放")
-    parser.add_argument("--candidates", type=Path, required=True)
+    parser.add_argument("--admission", action="store_true", help="按 PIM 容量分批，回放共用权重缓存，输出实际批大小和总时延")
+    parser.add_argument("--candidates", type=Path, help="自定义候选，省略时使用对应 Fast 系统和模型的参数")
     parser.add_argument("--ppo-run", type=Path, help="同一环境的 PPO Final 固定计划，可与 PD 和 Bifocal 同时回放")
     parser.add_argument("--case", type=int, nargs=3, action="append", metavar=("BS", "P", "D"))
     parser.add_argument("--workers", type=int, default=4)
@@ -104,17 +109,27 @@ def main():
     parser.add_argument("--hardware", choices=HARDWARE, help="指定论文系统即启用驻留感知规划。省略时沿用历史 ATLAS 16ch 工况")
     parser.add_argument("--model-variant", choices=QWEN3, default=QWEN3[0])
     args = parser.parse_args()
+    if args.admission and (not args.hardware or args.ppo_run):
+        parser.error("--admission 用于论文系统的 PD 与驻留感知 Bifocal 比较")
     if not args.hardware and (args.ppo_run or args.model_variant != QWEN3[0]):
         parser.error("PPO 回放和 Qwen3 模型选择需要 --hardware")
     if os.getenv("PYTHONHASHSEED") != "0":
         parser.error("请设置 PYTHONHASHSEED=0")
     cases = list(map(tuple, args.case or [(4, 128, 16)]))
+    if args.candidates is None:
+        if not args.hardware:
+            parser.error("省略 --hardware 时需要 --candidates")
+        size = args.model_variant.removeprefix("qwen3-")
+        profile = args.hardware.removesuffix("_vector32")
+        args.candidates = ROOT / "configs/fast_bifocal" / f"{profile}_{size}.json"
     candidates = json.loads(args.candidates.read_text())
     if args.workers < 1 or len(set(cases)) != len(cases) or any(min(c) < 1 for c in cases):
         parser.error("工况必须互异，批大小、长度和并行度必须为正")
-    if not candidates or any(k in ("PD", "PPO") or not k.isidentifier() or set(p) != set(PARAMS)
+    flags = {"rank_first_decode", "fixed_prefill"}
+    if not candidates or any(k in ("PD", "PPO") or not k.isidentifier() or set(p) - flags != set(PARAMS)
+                             or any(not isinstance(p[f], bool) for f in flags & p.keys())
                              for k, p in candidates.items()):
-        parser.error("请为每个原版候选提供六个参数，PD 和 PPO 是保留名称")
+        parser.error("请提供六个参数，可额外指定布尔值 rank_first_decode 和 fixed_prefill。PD 和 PPO 是保留名称")
     out = ensure_new_output(args.out)
     cfg = json.loads((ROOT / HARDWARE.get(args.hardware, ENV)).read_text())
     if args.hardware:
@@ -126,16 +141,25 @@ def main():
     spec = dict(params=candidates, cases=cases, seed=0, refresh_interval=4, warm_rounds=3,
                 fixed_plan=True, resident=bool(args.hardware) or args.resident, objective="mean(total_ms[1:4])",
                 environment=cfg)
+    if args.admission:
+        spec["admission"] = True
     if ppo:
         spec["ppo_run"] = str(args.ppo_run)
     (out / "spec.json").write_text(json.dumps(spec, indent=2))
     folders = {c: out / "b{}_p{}_d{}".format(*c) for c in cases}
-    for folder in folders.values():
-        folder.mkdir()
+    if not args.admission:
+        for folder in folders.values():
+            folder.mkdir()
     records = {c: {} for c in cases}
     with ProcessPoolExecutor(args.workers) as pool, (out / "results.jsonl").open("x") as log:
-        pending = {pool.submit(measure, folders[c], c, k, p, resident=spec["resident"], environment=environment): c
-                   for c in cases for k, p in {"PD": None, **candidates}.items()}
+        pending = {}
+        for c in cases:
+            for k, p in {"PD": None, **candidates}.items():
+                if args.admission:
+                    task = pool.submit(measure_admitted, c, k, p, environment)
+                else:
+                    task = pool.submit(measure, folders[c], c, k, p, resident=spec["resident"], environment=environment)
+                pending[task] = c
         for c, actions in ppo.items():
             pending[pool.submit(measure, folders[c], c, "PPO", actions, environment=environment)] = c
         for i, f in enumerate(as_completed(pending), 1):
@@ -145,7 +169,7 @@ def main():
             records[case][row["name"]] = row
             print(i, len(pending), folders[case].name, row["name"],
                   round(row["warm_mean_ms"], 6), round(row["wall_s"], 1), flush=True)
-            if len(records[case]) == len(candidates) + 1 + int(bool(ppo)):
+            if not args.admission and len(records[case]) == len(candidates) + 1 + int(bool(ppo)):
                 write_rows(folders[case] / "ranking.csv", rank(records[case]))
     write_rows(out / "all.csv", [dict(batch=b, prompt=p, decode=d, **r)
                                 for b, p, d in cases for r in rank(records[b, p, d])])

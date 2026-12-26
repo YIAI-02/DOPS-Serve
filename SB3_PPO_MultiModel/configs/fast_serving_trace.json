@@ -1,0 +1,91 @@
+{
+  "train": [
+    {
+      "model_variant": "qwen3-4b",
+      "trace_id": "arrivals",
+      "requests": [
+        {
+          "request_id": "a",
+          "arrival_ms": 0,
+          "input_length": 257,
+          "output_length": 3
+        },
+        {
+          "request_id": "b",
+          "arrival_ms": 0,
+          "input_length": 128,
+          "output_length": 4
+        },
+        {
+          "request_id": "c",
+          "arrival_ms": 0.1,
+          "input_length": 36,
+          "output_length": 2
+        }
+      ]
+    },
+    {
+      "model_variant": "qwen3-8b",
+      "trace_id": "arrivals",
+      "requests": [
+        {
+          "request_id": "a",
+          "arrival_ms": 0,
+          "input_length": 257,
+          "output_length": 3
+        },
+        {
+          "request_id": "b",
+          "arrival_ms": 0,
+          "input_length": 128,
+          "output_length": 4
+        },
+        {
+          "request_id": "c",
+          "arrival_ms": 0.1,
+          "input_length": 36,
+          "output_length": 2
+        }
+      ]
+    },
+    {
+      "model_variant": "qwen3-14b",
+      "trace_id": "arrivals",
+      "requests": [
+        {
+          "request_id": "a",
+          "arrival_ms": 0,
+          "input_length": 257,
+          "output_length": 3
+        },
+        {
+          "request_id": "b",
+          "arrival_ms": 0,
+          "input_length": 128,
+          "output_length": 4
+        },
+        {
+          "request_id": "c",
+          "arrival_ms": 0.1,
+          "input_length": 36,
+          "output_length": 2
+        }
+      ]
+    }
+  ],
+  "heldout": [],
+  "max_refresh_interval": null,
+  "training_timesteps": {
+    "A": 4608,
+    "B": 4608,
+    "C": 4608,
+    "D": 4608
+  },
+  "periodic_evaluations": 2,
+  "serving": {
+    "warm": true,
+    "batch": 16,
+    "budget": 512,
+    "chunk": 128
+  }
+}

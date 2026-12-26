@@ -27,5 +27,11 @@
     "C": 4608,
     "D": 4608
   },
-  "periodic_evaluations": 2
+  "periodic_evaluations": 2,
+  "serving": {
+    "warm": true,
+    "batch": 16,
+    "budget": 512,
+    "chunk": 128
+  }
 }

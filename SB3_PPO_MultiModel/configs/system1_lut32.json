@@ -1,0 +1,216 @@
+{
+  "model_family": "qwen",
+  "model_variant": "qwen3-4b",
+  "dtype": "fp16",
+  "batch": 4,
+  "prefill_len": 128,
+  "decode_len": 16,
+  "tp_qkv": 4,
+  "tp_ffn": 4,
+  "kv_block_tokens": 16,
+  "fast_model": {
+    "utilization": 0.9,
+    "matmul_utilization": {
+      "npu": {"compute": 0.8, "bandwidth": 0.9},
+      "pim": {"compute": 0.5, "bandwidth": 0.9}
+    },
+    "launch_us": {
+      "npu": 1,
+      "pim": 10
+    },
+    "decode_lut": {
+      "unit": "us",
+      "batch": [1, 4, 8, 16],
+      "npu": {
+        "source": "system1_vector32 estimates except reference_us below",
+        "reference_us": [
+          {
+            "op": "LN",
+            "batch": 1,
+            "width": 2560,
+            "us": 5.71611136
+          }
+        ],
+        "LN": {
+          "2560": [5.71611136, 5.826461047, 5.826461047, 6.99269016],
+          "4096": [6.165341849, 6.165341849, 6.165341849, 7.670451765],
+          "5120": [6.391262384, 6.391262384, 6.391262384, 8.122292835]
+        },
+        "SWIGLU": {
+          "2432": [5.905533234, 5.905533234, 5.905533234, 7.150834535],
+          "3072": [6.074973635, 6.074973635, 6.074973635, 7.489715337],
+          "4352": [6.413854438, 6.413854438, 6.413854438, 8.167476942]
+        },
+        "SOFTMAX": {
+          "all": {
+            "kv": [1, 8192],
+            "8": [
+              [5.261880335, 7.069023989],
+              [7.066825539, 14.295400157],
+              [9.473419145, 23.930568381],
+              [14.286606357, 43.200904829]
+            ],
+            "10": [
+              [5.863528736, 9.477816045],
+              [7.668473941, 16.704192213],
+              [10.676715948, 28.748152493],
+              [16.693199963, 52.836073053]
+            ]
+          }
+        }
+      },
+      "pim": {
+        "source": "system1_vector32 estimates except reference_us below",
+        "reference_us": [
+          {
+            "op": "LN",
+            "batch": 1,
+            "width": 2560,
+            "us": 7.48
+          },
+          {
+            "op": "LN",
+            "batch": 1,
+            "width": 4096,
+            "us": 9.69
+          },
+          {
+            "op": "LN",
+            "batch": 4,
+            "width": 2560,
+            "us": 20.69666667
+          },
+          {
+            "op": "LN",
+            "batch": 4,
+            "width": 4096,
+            "us": 30.4
+          },
+          {
+            "op": "SWIGLU",
+            "batch": 4,
+            "width": 2432,
+            "us": 22.01333333
+          }
+        ],
+        "LN": {
+          "2560": [7.48, 20.69666667, 39.491095352, 76.250300676],
+          "4096": [9.69, 30.4, 56.660484692, 110.589079356],
+          "5120": [10.903746806, 35.41931714, 68.106744252, 133.481598476]
+        },
+        "SWIGLU": {
+          "2432": [7.827564549, 22.01333333, 43.497286198, 84.262682368],
+          "3072": [8.900651383, 27.406935448, 52.081980868, 101.432071708],
+          "4352": [11.046825051, 35.991630118, 69.251370208, 135.770850388]
+        },
+        "SOFTMAX": {
+          "all": {
+            "kv": [1, 8192],
+            "8": [
+              [10.88662444, 102.445522932],
+              [35.350827675, 401.586421644],
+              [67.969765323, 800.44095326],
+              [133.207640618, 1598.150016492]
+            ],
+            "10": [
+              [12.925308043, 127.373931158],
+              [43.505562087, 501.300054548],
+              [84.279234147, 999.868219068],
+              [165.826578265, 1997.004548108]
+            ]
+          }
+        }
+      }
+    }
+  },
+  "npu_backend": "fast",
+  "pim_fast_mode": true,
+  "weight_source": "host",
+  "weight_format": "ND",
+  "weight_load_compute_overlap_ratio": 1.0,
+  "pim_weight_load_overlap_ratio": 0.5,
+  "dump_graph": false,
+  "simulation_log_file": "/dev/null",
+  "hardware": {
+    "topology": "switch",
+    "bandwidth_unit": "GB/s",
+    "link_bw_GBs": 128,
+    "link_defaults": {
+      "latency_us": 1,
+      "flit_size_B": 0
+    },
+    "runtime_capacity_ratio": 1.0,
+    "devices": [
+      {
+        "name": "CPU0",
+        "type": "cpu",
+        "tflops": 0.001,
+        "mem_bw_GBs": 32768,
+        "mem_capacity_GB": 8192
+      },
+      {
+        "name": "Ascend_310P3_NPU0",
+        "type": "npu",
+        "tflops": 70,
+        "mem_bw_GBs": 204,
+        "mem_capacity_GB": 43.240234375,
+        "freq_ghz": 1.15
+      },
+      {
+        "name": "PIM0",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 8,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 8589934592
+        }
+      },
+      {
+        "name": "PIM1",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 8,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 8589934592
+        }
+      },
+      {
+        "name": "PIM2",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 8,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 8589934592
+        }
+      },
+      {
+        "name": "PIM3",
+        "type": "pim",
+        "arch": "PIM-MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 8,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 8589934592
+        }
+      }
+    ],
+    "shared_pim_port": true
+  },
+  "pin_tp_shards": true,
+  "qk_sv_same_device": false
+}

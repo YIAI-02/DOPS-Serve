@@ -1,0 +1,290 @@
+"""Het-Infer 的候选行、分块存储、准入回滚和 PPO 热态奖励。"""
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from dops_sb3.execution import HARDWARE, QWEN3, make_evaluator, workload_key
+from dops_sb3.serving.device_timeline import Hardware, Timeline
+from dops_sb3.serving.env import ServingEnv, prepare_workloads, serving_baselines
+from dops_sb3.serving.kv_cache import ROW_BYTES
+from dops_sb3.serving.memory_manager import CapacityError, MemoryManager
+from dops_sb3.serving.request_scheduler import Request, RequestScheduler, Row
+
+
+NPU, PIM = [0]*9, [1]*9
+HW = Hardware(tuple(f"NPU{i}" for i in range(4)), tuple(f"PIM{i}" for i in range(4)),
+              16*2**30, 8*2**30, 64, 2)
+
+
+def test_arrival_priority_chunking_and_budget():
+    queue = RequestScheduler([Request("a", 0, 2, 3), Request("b", .1, 6, 1)], budget=3, chunk=4)
+    rows = queue.select(0)
+    assert rows == [Row("a", 0, 2, True)]
+    queue.complete(rows, 200)
+    assert queue.select(200) == [Row("a", 2, 1, True), Row("b", 0, 2, False)]
+    queue = RequestScheduler([Request(str(i), 0, 4096, 128) for i in range(16)])
+    rows = queue.select(0)
+    assert len(rows) == 4 and sum(r.tokens for r in rows) == 512
+    assert all(not r.output for r in rows)
+
+
+@pytest.mark.parametrize("npus", [1, 4])
+def test_copy_only_missing_rows_and_release(npus):
+    hw = replace(HW, npus=HW.npus[:npus])
+    tl, mem = Timeline(hw), MemoryManager(hw)
+    rows = [Row("a", 0, 15, True)]
+    mem.kv.append(1, 3, "K", rows, tl)
+    for _ in range(2):
+        mem.kv.ensure(0, 3, "K", rows, 0, tl)
+    assert tl.bytes["kv_K"] == 15*ROW_BYTES
+    rows = [Row("a", 15, 2, True)]
+    mem.kv.append(0, 3, "K", rows, tl)
+    mem.kv.ensure(1, 3, "K", rows, 0, tl)
+    assert tl.bytes["kv_K"] == 17*ROW_BYTES
+    assert mem.used == [65536//npus, 16384]
+    assert mem.kv.blocks[0] == mem.kv.blocks[1]
+    mem.finish({"a"})
+    assert mem.used == [0, 0]
+
+
+def test_eviction_priority_and_pinned_migration():
+    hw = replace(HW, npu_bytes=8192+100)
+    tl, mem = Timeline(hw), MemoryManager(hw)
+    rows = [Row("a", 0, 1, True)]
+    mem.kv.append(0, 0, "K", rows, tl)
+    mem.weight(0, (0, "Q"), 100, 0, tl)
+    mem.kv.ensure(1, 0, "K", rows, 0, tl)
+    mem.finish(set())
+    mem.weight(0, (0, "V"), 80, 0, tl)
+    assert not mem.kv.blocks[0] and (0, "Q") in mem.weights.entries[0]
+    assert mem.stats["redundant_blocks_evicted"] == 1
+    mem.weight(0, (0, "W2"), 8192, 0, tl)
+    assert (0, "Q") not in mem.weights.entries[0] and (0, "V") in mem.weights.entries[0]
+    tiny = replace(HW, npu_bytes=8192)
+    tl, mem = Timeline(tiny), MemoryManager(tiny)
+    mem.kv.append(0, 0, "V", rows, tl)
+    with pytest.raises(CapacityError):
+        mem.activate(0, 100, tl)
+    mem.finish(set())
+    mem.activate(0, 100, tl)
+    assert tl.bytes["kv_migrate"] == ROW_BYTES
+    assert mem.kv.blocks[1][("a", 0, "V", 0)] == 1 and not mem.kv.blocks[0]
+
+
+@pytest.fixture(scope="module")
+def ev():
+    return make_evaluator(QWEN3[0], environment=HARDWARE["system2_lut32"])
+
+
+def make_env(ev, w, *, pd=1., **options):
+    return ServingEnv(variant="C22", environment=None, workloads=[w], serving=options,
+                      evaluators={QWEN3[0]:ev}, normalizations={workload_key(w):1.},
+                      reward_normalizations={workload_key(w):pd})
+
+
+def test_cold_and_hot_same_requests(ev):
+    w = dict(model_variant=QWEN3[0], batch=1, prefill_len=3, decode_len=1)
+    cold = make_env(ev, w, warm=False)
+    cold.reset()
+    _, _, done, _, info = cold.step(NPU)
+    assert done and info["weight_load_B"] == 8047681536
+    assert len(cold.memory.weights.entries[0]) == 398
+    hot = make_env(ev, w)
+    obs, _ = hot.reset()
+    np.testing.assert_array_equal(obs[-15:-1], np.ones(14))
+    assert not any(hot.memory.kv.blocks) and hot.warmup_us > 0 and hot.elapsed_s == 0
+    _, _, done, _, info = hot.step(NPU)
+    assert done and info["weight_load_B"] == 0 and 0 < hot.elapsed_s < cold.elapsed_s
+    assert hot.traffic["all_reduce"] > 0
+    assert hot.metrics()["ttft_s"] == hot.elapsed_s and hot.metrics()["tpot_s"] is None
+    hot.reset()
+    assert hot.step(PIM)[-1]["weight_load_B"] == 0
+    assert hot.initial[QWEN3[0]][0].used == hot.memory.used
+
+
+def test_kv_switch_and_residency_are_independent(ev):
+    w = dict(model_variant=QWEN3[0], batch=1, prefill_len=16, decode_len=3)
+    env = make_env(ev, w)
+    env.reset()
+    env.step(NPU)
+    assert not env.memory.kv.blocks[1] and env.memory.kv.blocks[0]
+    env.step([0,0,0,1,0,0,0,0,0])
+    assert env.traffic["kv_K"] == 36*17*ROW_BYTES and env.traffic["kv_V"] == 0
+    assert env.traffic["attention_scores"] == 36*32*17*2
+    env.step([0,0,0,1,1,0,0,0,0])
+    assert env.traffic["kv_K"] == env.traffic["kv_V"] == 36*18*ROW_BYTES
+    assert not any(env.memory.kv.blocks) and env.traffic["weight"] == 0
+
+
+def test_retry_rolls_back_failed_forward(ev):
+    w = dict(model_variant=QWEN3[0], batch=2, prefill_len=128, decode_len=1)
+    env = make_env(ev, w, warm=False)
+    tiny = replace(env.forwards[QWEN3[0]].hw, npu_bytes=201_000_000)
+    env.forwards[QWEN3[0]].hw = tiny
+    env.initial[QWEN3[0]] = MemoryManager(tiny), 0
+    env.reset()
+    obs, reward, done, _, info = env.step(NPU)
+    assert info["deferred"] and not done and not reward and env.elapsed_s == 0
+    assert len(env.rows) == 1 and env.memory.used == [0,0] and not env.traffic
+    assert obs[11] == pytest.approx(np.log1p(1))
+    assert not env.step(PIM)[2]
+    _, _, done, _, info = env.step(NPU)
+    assert done and info["admission_deferrals"] == 1 and info["forwards"] == 2
+    assert 0 < env.memory.peak[0] <= tiny.npu_bytes
+    assert env.counts["weights_evicted"] and env.traffic["weight"] > 0
+
+
+def test_trace_reward_and_first_output(ev):
+    w = dict(model_variant=QWEN3[0], trace_id="test", requests=[
+        dict(request_id="a", arrival_ms=1, input_length=5, output_length=3),
+        dict(request_id="b", arrival_ms=1.1, input_length=1, output_length=1)])
+    spec = dict(serving=dict(chunk=2), train=[w], heldout=[])
+    prepare_workloads(spec)
+    base = serving_baselines(ev, w, spec["serving"])
+    pd = base["prefill_npu_decode_pim"]["latency_s"]
+    env = make_env(ev, w, pd=pd, **spec["serving"])
+    env.reset()
+    seen, end = [], []
+    total = 0
+    while env.scheduler.pending:
+        seen.append(env.rows[0].tokens)
+        obs, r, done, _, info = env.step(NPU)
+        total += r
+        assert env.observation_space.contains(obs)
+        end.append(env.now)
+    assert seen == [2,2,1,1,1]
+    assert done and total == pytest.approx(-base["all_npu"]["latency_s"]/pd)
+    assert info["speedup"] == pytest.approx(-1/total)
+    a = next(r for r in env.scheduler.results if r["request_id"] == "a")
+    assert a["ttft_us"] == pytest.approx(end[2]-1000)
+    assert a["tpot_us"] == pytest.approx((end[-1]-end[2])/2)
+    assert not any(env.memory.kv.blocks) and not any(env.memory.workspace)
+
+
+def test_full_pd_replay_and_chunked_history(ev):
+    w = dict(model_variant=QWEN3[0], batch=2, prefill_len=8, decode_len=3)
+    pd = serving_baselines(ev, w, {"chunk":4})["prefill_npu_decode_pim"]["latency_s"]
+    env = make_env(ev, w, chunk=4, pd=pd)
+    env.reset()
+    total = sum(env.step(a)[1] for a in (NPU,NPU,PIM,PIM))
+    assert total == pytest.approx(-1)
+    assert env.counts["forwards"] == 4
+    assert env.traffic["weight"] == 0 and env.traffic["kv_K"] == 2*8*36*ROW_BYTES
+    assert env.forward.cost.request_phase == "decode"
+
+
+def test_reclaim_insertion_order_after_unpin():
+    hw = replace(HW, npu_bytes=3*8192)
+    tl, mem = Timeline(hw), MemoryManager(hw)
+    for rid in "abc":
+        rows = [Row(rid, 0, 1, True)]
+        mem.kv.append(0, 0, "K", rows, tl)
+        mem.kv.ensure(1, 0, "K", rows, 0, tl)
+    mem.kv.unpin()
+    for _ in range(2):
+        assert [k[0] for k in mem.kv.keys(0, redundant=True)] == ["a","b","c"]
+    # 最老的 a 正在被消费，第一次回收 b。解锁后按原插入顺序回收 a。
+    mem.kv.ensure(0, 0, "K", [Row("a", 0, 1, True)], 0, tl)
+    mem.weight(0, (0,"Q"), 8192, 0, tl)
+    assert [k[0] for k in mem.kv.blocks[0]] == ["a","c"]
+    mem.kv.unpin()
+    mem.weight(0, (0,"K"), 8192, 0, tl)
+    assert [k[0] for k in mem.kv.blocks[0]] == ["c"]
+    assert mem.stats["redundant_blocks_evicted"] == 2
+
+
+def test_chunk_queries_include_past_kv(ev):
+    from copy import copy
+
+    node = copy(ev.compiler.dag.nodes["L0_QK_s0"])
+    node.attrs = dict(node.attrs, query_start=128, kv_len=160)
+    cost = ev.initial.scheduler.cost
+    assert cost._attention_pairs(node, 32, "prefill", causal=True) == 32*128 + 32*33//2
+    assert cost._attention_pairs(node, 160, "decode", causal=True) == 160
+
+
+def test_pressure_reloads_real_weights(ev):
+    w = dict(model_variant=QWEN3[0], batch=1, prefill_len=1, decode_len=2)
+    from dops_sb3.serving.env import prime
+
+    env = make_env(ev, w)
+    f = env.forwards[QWEN3[0]]
+    f.hw = replace(f.hw, pim_bytes=512*2**20)
+    env.initial[QWEN3[0]] = prime(f)
+    env.reset()
+    env.step(PIM)
+    before = env.traffic["weight"]
+    env.step(PIM)
+    assert env.traffic["weight"] > before > 0 and env.counts["weights_evicted"] > 0
+    assert env.memory.peak[1] <= f.hw.pim_bytes
+
+
+@pytest.mark.parametrize("variant,width", [("C8", 12), ("C22", 26)])
+def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width):
+    import torch
+    from stable_baselines3 import PPO
+    from dops_sb3.model_head_policy import ModelHeadPolicy
+    from dops_sb3.serving.export_hetinfer import export_head
+
+    w = dict(model_variant=QWEN3[0], batch=4, prefill_len=32, decode_len=2)
+    env = ServingEnv(variant=variant, environment=None, workloads=[w], serving={},
+                     evaluators={QWEN3[0]:ev}, normalizations={}, reward_normalizations={workload_key(w):1.})
+    obs, _ = env.reset()
+    assert obs.shape == (width + 1,)
+    np.testing.assert_array_equal(obs[:8], np.zeros(8))
+    np.testing.assert_allclose(obs[8:12], np.log1p([0,128,4,4]))
+    after = env.step([0,1,0,0,1,0,0,1,0])[0]
+    np.testing.assert_allclose(after[:8], env.busy)
+    np.testing.assert_allclose(after[8:12], np.log1p([128,4,4,4]))
+    if variant == "C22":
+        np.testing.assert_array_equal(after[12:-1], np.ones(14))
+    env.reward_normalizations[workload_key(w)] = 2.
+    env.reset()
+    np.testing.assert_array_equal(after, env.step([0,1,0,0,1,0,0,1,0])[0])
+
+    trained = PPO(ModelHeadPolicy, env, device="cpu", seed=0, policy_kwargs=dict(net_arch=dict(pi=[8,8], vf=[8,8])))
+    x = np.stack([obs, after])
+    for head, name in enumerate(QWEN3):
+        x[:, -1] = head
+        path = tmp_path / f"{name}.zip"
+        export_head(trained, name, path)
+        frozen = PPO.load(path, device="cpu")
+        assert frozen.observation_space.shape == (width,)
+        assert frozen.action_space == env.action_space
+        with torch.no_grad():
+            a, v, _ = trained.policy(torch.as_tensor(x), deterministic=True)
+            b, u, _ = frozen.policy(torch.as_tensor(x[:, :-1]), deterministic=True)
+            torch.testing.assert_close(a, b)
+            torch.testing.assert_close(v, u)
+            torch.testing.assert_close(trained.policy.get_distribution(torch.as_tensor(x)).distribution.logits,
+                                       frozen.policy.get_distribution(torch.as_tensor(x[:, :-1])).distribution.logits)
+
+
+def test_system2_simulator_timing(ev):
+    from dops_sb3.serving.forward import Forward
+
+    f = Forward(ev)
+    assert f.hw.bandwidth == 128 and f.hw.launch == 1
+    assert f.cost.matmul_utilization["npu"]["bandwidth"] == .7
+    assert f.cost.fast_model["launch_us"]["pim"] == 0
+    assert f.measured_us("Q", 0, 4) == pytest.approx(25380/940)
+    assert f.measured_us("W3", 0, 128) == pytest.approx(60506/940)
+    assert f.measured_us("W1", 0, 512) is None
+    assert f.measured_us("W1", 1, 4) is None
+    # 16 行来自独立的 PyTorchSim 核对，没有用于建表。
+    for op, cycles in dict(Q=25912, K=8950, O=26801, W1=52773, W2=52449).items():
+        assert f.measured_us(op, 0, 16) == pytest.approx(cycles/940, rel=.03)
+    # 512 行在表外，增量不得重复读取整份权重和重复启动。
+    large = f.profile([Row(str(i),0,128,True) for i in range(4)], set())
+    for op, cycles in dict(Q=68015, K=27039, O=66582, W1=169069, W2=178914).items():
+        assert large(op, 0, 512)[0] == pytest.approx(cycles/940, rel=.11)
+    rows = [Row(str(i),128,1,True) for i in range(4)]
+    decode = {r.request_id for r in rows}
+    profile = f.profile(rows, decode)
+    per_node = f.profile(rows, decode, individual=True)
+    for side in (0, 1):
+        for op in ("QK", "Softmax", "SV"):
+            assert profile(op, side, 4)[0] == pytest.approx(4*profile(op, side, 4, (1,128,True))[0])
+        for op, extra in (("Q","Q_norm_rope"), ("K","K_norm_rope"), ("O","Reduce"), ("W2","Reduce")):
+            assert per_node(op, side, 4)[0] == pytest.approx(profile(op, side, 4)[0] + f.measured_us(extra, side, 4))

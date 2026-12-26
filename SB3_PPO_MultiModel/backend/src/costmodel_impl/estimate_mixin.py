@@ -96,7 +96,8 @@ class CostModelEstimateMixin:
 
         # Dense baseline
         if str(phase) == 'prefill':
-            dense_pairs = tri(q_len) if causal else q_len * q_len
+            # 分块 Prefill 的每个查询还要访问本请求已经写入的所有历史位置。
+            dense_pairs = q_len * int(attrs.get('query_start', 0)) + (tri(q_len) if causal else q_len * q_len)
         else:
             dense_pairs = kv_len
 

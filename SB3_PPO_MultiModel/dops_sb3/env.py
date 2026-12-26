@@ -67,6 +67,7 @@ class PlacementEnv(gym.Env):
         self.action_space = spaces.MultiBinary(9) if self.segment_actions else spaces.Discrete(2)
         # 3 个设备绝对 timeline / C，2 维阶段 one-hot，decode 进度，9 维当前算子。
         # TP4 读一条 NPU 和四条 PIM 时间线，B/D 仍按设备类型汇总驻留比例。
+        # System 2 改为四条 NPU 和四条 PIM 时间线，状态按实际设备数展开。
         self.device_count = len(self.evaluator.compiler.devices)
         n = self.device_count
         base_dimensions = {"A": n + 12, "B": 23, "C": n + 3, "D": 15,
@@ -99,13 +100,12 @@ class PlacementEnv(gym.Env):
         self.weight_operators = tuple(op for op in OPERATORS if op not in ("QK", "SV"))
         self.weight_groups = []
         for op in self.weight_operators:
-            nodes = [n for n in self.evaluator.compiler.dag.nodes.values() if n.name.upper() == op]
-            self.weight_groups.append([
-                {n.weight_id for n in nodes},
-                *[{n.weight_id for n in nodes
-                   if int(n.attrs.get("head_shard", n.attrs.get("ffn_shard", 0))) == shard}
-                  for shard in range(len(self.evaluator.compiler.devices) - 1)],
-            ])
+            groups = [set() for _ in self.evaluator.compiler.shard_devices]
+            for nid, node in self.evaluator.compiler.dag.nodes.items():
+                if node.name.upper() == op:
+                    _, shard = self.placement.rules[nid]
+                    groups[shard].add(node.weight_id)
+            self.weight_groups.append(groups)
 
     @property
     def phase(self):
@@ -154,11 +154,13 @@ class PlacementEnv(gym.Env):
         cache = self.snapshot.scheduler.buffer.device_cache
         flags = []
         for groups in self.weight_groups:
-            resident = []
-            for device, ids in zip(self.evaluator.compiler.devices, groups):
-                resident.append(sum(wid in cache[device].items for wid in ids))
-            flags.append((resident[0] / len(groups[0]),
-                          sum(resident[1:]) / len(groups[0])))
+            # 每个权重分片只在对应的 NPU、PIM 上各统计一次。
+            total = sum(map(len, groups))
+            npu_hits = pim_hits = 0
+            for (npu, pim), ids in zip(self.evaluator.compiler.shard_devices, groups):
+                npu_hits += sum(wid in cache[npu].items for wid in ids)
+                pim_hits += sum(wid in cache[pim].items for wid in ids)
+            flags.append((npu_hits / total, pim_hits / total))
         return np.asarray(flags, dtype=np.float32).T.reshape(-1)
 
     def _start_segment(self):

@@ -24,6 +24,13 @@ from .env import ACTIVITY_VARIANTS, SEGMENT_VARIANTS, PlacementEnv
 from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
                         HARDWARE, QWEN3, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 from .model_head_policy import ModelHeadPolicy
+from .serving.env import ServingEnv, prepare_workloads, serving_baselines
+
+
+def placement_env(*args, serving=None, **kwargs):
+    if serving is not None:
+        return ServingEnv(*args, serving=serving, **kwargs)
+    return PlacementEnv(*args, **kwargs)
 
 
 def write_json(path, data, *, compact=False):
@@ -33,6 +40,8 @@ def write_json(path, data, *, compact=False):
 
 def service_metrics(env):
     base = env.unwrapped
+    if isinstance(base, ServingEnv):
+        return base.metrics()
     times, length = base.token_times, base.decode_length
     return {"prefill_completion_s": times[0], "ttft_s": times[1], "e2e_s": times[-1],
             "tpot_s": (times[-1] - times[1]) / (length - 1) if length > 1 else None,
@@ -43,14 +52,14 @@ def evaluate_policy(model, env, workload=None):
     obs, _ = env.reset(options={"workload": workload} if workload is not None else None)
     rewards, actions = [], []
     operator_rewards = []
-    for _ in range(env.unwrapped.episode_steps):
+    terminated = False
+    while not terminated:
         action, _ = model.predict(obs, deterministic=True)
         obs, reward, terminated, _, info = env.step(action)
         actions.extend(np.asarray(action).reshape(-1).astype(int).tolist())
         rewards.append(reward)
         if env.unwrapped.max_refresh_interval is not None and "operator_rewards" in info:
             operator_rewards.append(info["operator_rewards"])
-    assert terminated
     result = {"reward": float(sum(rewards)), "latency_s": info["latency_s"],
               "speedup": info["speedup"], "actions": actions}
     if operator_rewards:
@@ -61,11 +70,11 @@ def evaluate_policy(model, env, workload=None):
 
 
 def _init_evaluation(policy_path, variant, workloads, normalizations, refresh_cap, reward_normalizations,
-                     record_token_times, model_heads, policy_class, environment):
+                     record_token_times, model_heads, policy_class, environment, serving):
     global _eval_policy, _eval_env
     torch.set_num_threads(1)
     _eval_policy = policy_class.load(policy_path, device="cpu")
-    _eval_env = PlacementEnv(variant=variant, workloads=workloads, normalizations=normalizations,
+    _eval_env = placement_env(serving=serving, variant=variant, workloads=workloads, normalizations=normalizations,
                              max_refresh_interval=refresh_cap, reward_normalizations=reward_normalizations,
                              record_token_times=record_token_times, model_heads=model_heads, environment=environment)
 
@@ -83,7 +92,8 @@ def evaluate_workloads(model, env, workloads, workers=1):
             with mp.get_context("forkserver").Pool(
                 min(workers, len(workloads)), initializer=_init_evaluation,
                 initargs=(policy_path, base.variant, workloads, base.normalizations, base.max_refresh_interval,
-                          base.reward_normalizations, base.record_token_times, base.model_heads, type(model.policy), base.environment),
+                          base.reward_normalizations, base.record_token_times, base.model_heads, type(model.policy), base.environment,
+                          getattr(base, "serving", None)),
             ) as pool:
                 ordered = sorted(workloads, key=lambda w: w.get("decode_len", DECODE_LENGTH), reverse=True)
                 completed = dict(pool.imap_unordered(_evaluate_one, ordered))
@@ -211,7 +221,7 @@ def train(args):
     reward_baseline = getattr(args, "reward_baseline", "all_npu")
     model_heads = getattr(args, "model_heads", False)
     if model_heads and reward_baseline != "pd":
-        raise ValueError("Model-head training requires PD reward and timeline normalization")
+        raise ValueError("Model-head training requires PD reward")
     reward_assignment = (getattr(args, "reward_assignment", "operator")
                          if args.variant in ("A", "B") else "segment")
     timed_job = getattr(args, "slurm_resume", False)
@@ -237,6 +247,15 @@ def train(args):
         if previous_assignment != reward_assignment:
             raise ValueError("Cannot change reward assignment while continuing or resuming; start a new run")
     workload_config = json.loads(args.workloads.read_text()) if args.workloads is not None else None
+    serving = workload_config.get("serving") if workload_config else None
+    if serving is not None:
+        prepare_workloads(workload_config)
+        if args.variant not in ACTIVITY_VARIANTS or not model_heads:
+            raise ValueError("Use --variant C8 or C22 --model-heads --reward-baseline pd with serving workloads")
+    if previous_path is not None and serving is not None and previous_experiment.get("timeline_baseline"):
+        raise ValueError("Old serving checkpoints include the full-trace PD time feature. Start a new run.")
+    if previous_path is not None and previous_experiment.get("serving") != serving:
+        raise ValueError("Cannot change serving, warmup or scheduler settings when resuming")
     variant_name = workload_config["train"][0].get("model_variant") if workload_config else None
     environment = environment_path(getattr(args, "hardware", None), variant_name)
     environment_config = json.loads((ROOT / environment).read_text())
@@ -268,7 +287,7 @@ def train(args):
     n_envs = args.n_envs
     episode_steps = SEGMENTS if args.variant in SEGMENT_VARIANTS else EPISODE_STEPS
     refresh_cap = workload_config.get("max_refresh_interval") if workload_config else None
-    eval_workers = n_envs if refresh_cap is not None else 1
+    eval_workers = n_envs if serving is not None or refresh_cap is not None else 1
     known_decode = workload_config is not None and "decode_len" in workload_config["train"][0]
     if workload_config is not None:
         if state is not None and json.loads((out / "workloads.json").read_text()) != workload_config:
@@ -286,7 +305,11 @@ def train(args):
     config.update(seed=args.seed, total_timesteps=total_steps, eval_freq=period, checkpoint_freq=period)
     if args.smoke:
         smoke_rollout = (252 if args.variant in ("A", "B") else 256) if n_envs == 1 else config["n_steps"]
-        if known_decode and environment in HARDWARE.values():
+        if serving is not None:
+            sample = workload_config["train"][0]
+            smoke_rollout = n_envs * max(2, sample["decode_len"] + (sample["prefill_len"] - 1)//serving.get("chunk", 128))
+            config["batch_size"] = smoke_rollout
+        elif known_decode and environment in HARDWARE.values():
             # TP4 短测每路采一个完整参考批次，正式训练沿用 ppo.json。
             segments = segment_count(workload_config["train"][0]["decode_len"], refresh_cap)
             smoke_rollout = n_envs * segments * (len(OPERATORS) if args.variant in ("A", "B") else 1)
@@ -311,7 +334,7 @@ def train(args):
             raise ValueError("Continuation must preserve PPO parameters except the total budget")
         previous_workloads = json.loads((source / "workloads.json").read_text())
         for key in ("train", "heldout", "max_refresh_interval"):
-            if previous_workloads[key] != workload_config[key]:
+            if previous_workloads.get(key) != workload_config.get(key):
                 raise ValueError(f"Continuation changed workload setting: {key}")
         if config["total_timesteps"] <= source_summary["actual_timesteps"]:
             raise ValueError("Continuation needs a larger cumulative training budget")
@@ -323,17 +346,21 @@ def train(args):
         **{name: version(name) for name in ("stable-baselines3", "gymnasium", "torch", "numpy", "tensorboard")},
     })
     write_json(out / "environment_config.json", environment_config)
+    timeline_baseline = None if serving is not None else ("pd" if model_heads else "all_npu")
     experiment = {
         "environment": environment,
         "variant": args.variant, "seed": args.seed,
-        "model_heads": model_heads, "timeline_baseline": "pd" if model_heads else "all_npu",
+        "model_heads": model_heads, "timeline_baseline": timeline_baseline,
         "reward_baseline": reward_baseline,
         "reward_assignment": reward_assignment, "record_token_times": True,
         "episode_unit": "synchronous batch" if workload_config else "single request",
     }
     if model_heads:
         experiment["model_id_order"] = list(QWEN3 if variant_name in QWEN3 else MODEL_VARIANTS)
-    if known_decode:
+    if serving is not None:
+        experiment.update(episode_unit="arrival trace", serving=serving, requested_timesteps=config["total_timesteps"],
+                          evaluation_interval_steps=config["eval_freq"], decision_unit="forward attempt")
+    elif known_decode:
         choices_per_segment = 1 if args.variant in SEGMENT_VARIANTS else len(OPERATORS)
         experiment.update(requested_timesteps=config["total_timesteps"], evaluation_interval_steps=config["eval_freq"],
                           episode_steps_by_workload={workload_key(w): segment_count(w["decode_len"], refresh_cap) * choices_per_segment
@@ -360,29 +387,36 @@ def train(args):
         if args.fixed_baselines is not None:
             shared = json.loads(args.fixed_baselines.read_text())
             if (shared["environment"] != environment_config or shared["workloads"] != all_workloads
+                    or shared.get("serving") != serving
                     or shared.get("max_refresh_interval") != refresh_cap
                     or shared.get("model_shapes", {}) != shapes):
                 raise ValueError("Fixed baselines do not match this environment and workload set")
             comparisons = shared["baselines"]
+        elif serving is not None:
+            comparisons = {workload_key(w): serving_baselines(evaluators[w["model_variant"]], w, serving)
+                           for w in all_workloads}
         else:
             comparisons = {workload_key(w): baselines(evaluators[w.get("model_variant")], None, 0, args.seed, w["prefill_len"], w["batch"],
                                                       w.get("decode_len", DECODE_LENGTH), refresh_cap) for w in all_workloads}
         normalization = {key: values["all_npu"]["latency_s"] for key, values in comparisons.items()}
         reward_key = "prefill_npu_decode_pim" if reward_baseline == "pd" else "all_npu"
         reward_normalization = {key: values[reward_key]["latency_s"] for key, values in comparisons.items()}
-        eval_base = PlacementEnv(evaluator, variant=args.variant, environment=environment, workloads=all_workloads, normalizations=normalization,
+        eval_base = placement_env(evaluator, serving=serving, variant=args.variant, environment=environment,
+                                  workloads=all_workloads, normalizations=normalization,
                                  max_refresh_interval=refresh_cap, evaluators=evaluators,
                                  reward_normalizations=reward_normalization, record_token_times=True,
                                  model_heads=model_heads)
-        make_train_env = partial(PlacementEnv, variant=args.variant, environment=environment, workloads=train_workloads,
+        make_train_env = partial(placement_env, serving=serving, variant=args.variant, environment=environment,
+                                 workloads=train_workloads,
                                  normalizations=normalization, max_refresh_interval=refresh_cap,
                                  checkpoint_episodes=timed_job, reward_normalizations=reward_normalization,
                                  model_heads=model_heads)
         write_json(out / "normalization.json", {"C_by_workload_s": normalization,
-                   "source": "cold all_npu full batch for each workload",
+                   "source": ("cold all_npu full batch for each workload" if serving is None else
+                              "warm serving trace" if serving.get("warm", True) else "cold serving trace"),
                    "reward_baseline": reward_baseline, "reward_C_by_workload_s": reward_normalization,
-                   "timeline_baseline": "pd" if model_heads else "all_npu",
-                   "timeline_C_by_workload_s": reward_normalization if model_heads else normalization})
+                   "timeline_baseline": timeline_baseline,
+                   "timeline_C_by_workload_s": None if serving is not None else (reward_normalization if model_heads else normalization)})
     else:
         if reward_baseline != "all_npu":
             raise ValueError("PD reward requires a workload configuration")
@@ -396,6 +430,8 @@ def train(args):
         info_keys += ("decode_len",)
     if workload_config and "model_variant" in train_workloads[0]:
         info_keys += ("model_variant",)
+    if serving is not None:
+        info_keys += ("weight_load_B", "forwards", "admission_deferrals")
     eval_env = Monitor(eval_base, str(out / "eval.monitor.csv"), info_keywords=info_keys,
                        override_existing=state is None and not continuing)
     monitor_path = str(out / "train.monitor.csv")
@@ -485,7 +521,7 @@ def train(args):
     budget = assess(PPO.load(budget_path, device="cpu")) if budget_path.exists() and not final_only else None
     summary = {
         "variant": args.variant, "seed": args.seed,
-        "model_heads": model_heads, "timeline_baseline": "pd" if model_heads else "all_npu",
+        "model_heads": model_heads, "timeline_baseline": timeline_baseline,
         "reward_baseline": reward_baseline,
         "reward_assignment": reward_assignment,
         "final_only": final_only,
@@ -500,6 +536,8 @@ def train(args):
         "normalization_s": normalization, "initial": initial, "final": final, "best": best,
         "budget": budget,
     }
+    if serving is not None:
+        summary["serving"] = serving
     if not known_decode:
         summary.update(episode_steps=episode_steps, requested_episodes=total_timesteps / episode_steps)
     if workload_config:
@@ -517,7 +555,7 @@ def train(args):
             summary["model_episode_counts"] = {name: sum(row["model_variant"] == name for row in rows)
                                                 for name in shapes}
         if workload_config["heldout"]:
-            summary["generalization"] = evaluate_workloads(model, eval_env, workload_config["heldout"])
+            summary["generalization"] = evaluate_workloads(model, eval_env, workload_config["heldout"], eval_workers)
     else:
         per_env_completed, per_env_unfinished = divmod(model.num_timesteps // n_envs, episode_steps)
         completed, unfinished = per_env_completed * n_envs, per_env_unfinished * n_envs
@@ -544,11 +582,11 @@ def main():
     parser.add_argument("--ent-coef", type=float, help="Override the configured entropy coefficient")
     parser.add_argument("--total-timesteps", type=int, help="Override formal training budget")
     parser.add_argument("--hardware", choices=HARDWARE, help="Fast TP4 hardware (default system1)")
-    parser.add_argument("--workloads", type=Path, default=ROOT / "configs/fast_qwen4b.json",
-                        help="Workloads for training and evaluation")
+    parser.add_argument("--workloads", type=Path,
+                        help="Default: fast_qwen3.json for C8/C22, fast_qwen4b.json otherwise")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
     parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
-                        help="Reward denominator; model-head timelines also use PD, other policies retain all-NPU")
+                        help="Reward denominator. Serving observations do not use a time reference.")
     parser.add_argument("--model-heads", action="store_true",
                         help="Three model-routed actor/critic output heads; requires --reward-baseline pd")
     parser.add_argument("--reward-assignment", choices=("online", "operator"), default="operator",
@@ -563,7 +601,11 @@ def main():
                               help="Continue a completed Final and its optimizer in a new output directory")
     continuation.add_argument("--recover-checkpoint", type=Path,
                               help="Recover completed PPO updates in a new directory; reinitialize sampling")
-    train(parser.parse_args())
+    args = parser.parse_args()
+    if args.workloads is None:
+        name = "fast_qwen3.json" if args.variant in ACTIVITY_VARIANTS else "fast_qwen4b.json"
+        args.workloads = ROOT / "configs" / name
+    train(args)
 
 
 if __name__ == "__main__":

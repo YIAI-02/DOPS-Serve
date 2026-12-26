@@ -1,55 +1,240 @@
 # 论文 System 1 / System 2 的 Fast 训练环境
 
-本分支在 `SB3_PPO_MultiModel` 内运行 PPO、PD 和 12 月 23 日起调整的驻留感知 Bifocal。三个入口共用算子计时、TP4 图、内存预算和链路时钟。`SB3_PPO` 及本文后面的旧实验记录保留供复查。
+本分支在 `SB3_PPO_MultiModel` 内运行 PPO、PD 和 12 月 23 日起调整的驻留感知 Bifocal。三模型 C8/C22 默认示例采用热启动连续批处理。PPO 和固定基线共用候选行、内存和 Fast 计时。原 Bifocal 保留同步批次对照。`SB3_PPO` 及本文后面的旧实验记录保留供复查。
+
+## 连续批处理的逐节点 Bifocal
+
+`dops_sb3.serving.run_bifocal` 在完整 TP4 图上评分。每次 forward 根据当前实际请求行、设备可用时间和权重、KV 状态重新决定节点顺序和具体设备。Bifocal 和 PD 共用这个分片执行器。它不会调用 PPO 的动作接口或做跨层投票。PPO 训练入口维持原来的共享动作。
+
+早期硬件的逐节点热启动记录在 `runs/fast_aligned_20261225_2107`。六组前瞻参数沿用 `selected.json`，各系统各 300 组。按工况等权平均 `1 − T_Bifocal / T_PD`，System 1 降时 30.75%，System 2 降时 18.09%。`comparison.csv` 和 `summary.json` 给出明细与汇总。
+
+旧硬件网格的运行目录为 `runs/native_serving_20261225_1923`。其中 `results/selected.json` 给出启用前瞻的六组参数，`results/unrestricted.json` 允许选择无前瞻对照，`results/comparison.csv` 记录各工况的时延和计划文件。开启前瞻的完整计划保存在 `placements/`，允许关闭前瞻的组内优胜方案保存在 `unrestricted/`，后者与前者共用相同的文件命名。
+
+每个系统、模型按 80 项调参工况的平均整批降时选择一组参数，另外 20 项用于验证。`results/candidates.csv` 给出各轮候选，`results/summary.json` 给出汇总。启用前瞻的配置不固定 Prefill。两种选参方式均为逐节点计划。
+
+读取已保存的 8B、BS4、输入输出 512 的首个 Decode 计划可运行
+
+```bash
+r=runs/native_serving_20261225_1923
+python -m dops_sb3.serving.run_bifocal "$r" --system 1 --model 8b --case 4 512 512 \
+  --saved "$r/placements/1_8b_4_512_512.npy" --forward 4 --csv "$r/first_decode.csv"
+```
+
+完整计划的行是 forward，列是提交次序。每项右移 4 位得到 `input/s1_8b.json` 中的节点索引，低 4 位是该文件 devices 中的物理设备编号，8 为 collective，15 为未出 token 时跳过的末层尾部。CSV 导出自动跳过空节点。
+
+全程调用 Python 原版 `BifocalScheduler.schedule` 可以用 `--original "$r/results/selected.json"` 替换 `--saved` 及其文件名。此路径继续使用相同的内存与计时接口，每一步都由 Python 打分，适合校验单个工况。批量核用 `--params`，允许关闭前瞻时使用 `"$r/results/unrestricted.json"`。
+
+生成新输入、编译和复跑可使用独立目录。参数只用于相同的 Qwen3 LUT32 TP4 系统。脚本从本目录执行。
+
+```bash
+export PYTHONHASHSEED=0 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+r=runs/native_serving_20261225_1923
+t="runs/bifocal_replay_$(date +%Y%m%d_%H%M%S)"
+mkdir "$t"
+python -m dops_sb3.serving.bifocal_inputs "$t/input"
+gcc -O3 -std=c11 -march=native -ffp-contract=off -fPIC -shared \
+  -o "$t/verified.so" dops_sb3/serving/bifocal_kernel.c -lm
+python -m dops_sb3.serving.run_bifocal "$t" --system 1 --model 8b --case 4 512 512 --pd
+python -m dops_sb3.serving.run_bifocal "$t" --system 1 --model 8b --case 4 512 512 \
+  --params "$r/results/selected.json" --check 4 --forward 4 --csv "$t/first_decode.csv"
+```
+
+批量核实现了原始打分在 `lambda=eta=0`、H 为 1 至 6 和 ND 下的特化，`--check` 在所列 forward 调用 Python 原版 `BifocalScheduler.schedule` 核对顺序、设备及时延。输入限本次同时到达的等长网格。按实际 rank 维护 LRU、16 行 KV 页及工作区，生产者就地写 KV，消费者补缺行。该网格最坏情况也能放下单卡负责的所有 KV、工作区和一个权重。其他容量如需迁移唯一 KV 或回滚缩批，应使用支持相应准入路径的执行器。两个入口的 PD 执行粒度不同，比较时使用各自同一执行器内的 PD。
 
 ## 选择系统
+
+**生成基线、训练与热回放时，System 1 统一传 `--hardware system1_lut32`，System 2 统一传 `--hardware system2_lut32`。** `system2`、`system2_vector32`、`system2_lut32` 均使用四块 NPU 和四块 PIM，两侧均为 TP4。三个选项分别沿用原 Roofline、向量公式和分算子查表计时。旧 1N4P 的基线、训练模型和断点应留在原运行目录。
 
 | 参数 | System 1 | System 2 |
 |---|---|---|
 | 命令行选项 | `--hardware system1` | `--hardware system2` |
 | 配置 | [system1.json](configs/system1.json) | [system2.json](configs/system2.json) |
-| NPU | 310P3，FP16，70 TFLOP/s，204 GB/s，44,278 MiB | TPU v3 风格，BF16，61.60384 TFLOP/s，481.28 GB/s，16 GiB |
+| NPU | 310P3，FP16，70 TFLOP/s，204 GB/s，44,278 MiB | 4 块 PyTorchSim NPU，BF16，每块 61.60384 TFLOP/s，240 GB/s，16 GiB |
 | PIM | 2 颗双核 MPW，每核一个 rank | 4 颗单核 8 通道 ATLAS，每颗一个 rank |
-| 每 rank | 0.6144 TFLOP/s，153.6 GB/s，1.8 GB | 3.6192256 TFLOP/s，512 GB/s，8 GiB |
-| 四 rank 合计 | 2.4576 TFLOP/s，614.4 GB/s，7.2 GB | 14.4769024 TFLOP/s，2,048 GB/s，32 GiB |
-| 传输 | 暂取每方向 16 GB/s、每次 2 µs。卡外共享 MPW 端口，卡内按 rank 排队 | 全双工交换端口，每方向 64 GB/s、每次 2 µs |
+| 每 PIM rank | 0.6144 TFLOP/s，153.6 GB/s，1.8 GB | 0.9048064 TFLOP/s（512 MAC/周期），512 GB/s，8 GiB |
+| 四个 PIM rank 合计 | 2.4576 TFLOP/s，614.4 GB/s，7.2 GB | 3.6192256 TFLOP/s，2,048 GB/s，32 GiB |
+| 传输 | 每方向 128 GB/s、每次 1 µs。固定批次卡外共享 MPW 端口，连续批次按 Het-Infer 的 rank 端口排队 | 全双工交换端口，每方向 128 GB/s、每次 1 µs |
 
-系统参数对应 MICRO 2027 草稿的 Evaluation Setup。System 1 的容量采用已有 310P3 可见容量和单核 MPW 标称容量。PCIe、卡内链路、利用率和启动开销仍需标定。两套配置都只做 Fast 解析估计，不运行实机、PyTorchSim 或 ATLAS 周期仿真。
+System 2 使用 4N4P。单卡 240 GB/s、两套系统的启动与互连均为实验设定。原 PyTorchSim 481.28 GB/s 下拟合的 70% 矩阵访存系数仅由 `system2_lut32` 继承。对照 Het-Infer 时需核对 HBM 配置、独立时序缓存、链路和计算启动口径。旧的基线和预生成算子表只适用于原硬件。
 
-**计时**　两套系统的本地算子耗时均为 `max(F / (0.9 × P), B / (0.9 × BW)) + launch`。P 用 FLOP/s，BW 用 B/s。B 含本地权重读取和激活读写。权重命中只免去外部加载。相同形状的算子在一次 forward 内共用本地耗时，排队、驻留和逐出逐次计算。
+**训练与部署对齐。** 旧版 System 2 额外给每个 PIM 算子加了 10 µs。Qwen3-4B、BS4、输入 32、输出 2、NPU Prefill 后，512 个 Decode 放置的平均绝对百分比误差为 31.76%。只去掉这项开销后降至 6.47%。旧诊断在 `runs/fast_aligned_20261225_2107`。当前 `system2_lut32` 对 ATLAS 追加 0 µs，NPU 公式路径保留 1 µs，读取完整仿真周期时不再加启动。必须重新生成同配置 PD 及 Bifocal 表，不能沿用旧的 18.09% 结果。
 
-- `fast_model.utilization` 同时作用于峰值算力和设备本地内存带宽，固定为 0.9。矩阵乘和向量算子共用该值。利用率不随 FLOPs 变化。
-- `fast_model.launch_us` 每个计算分片启动一次，NPU 为 5 µs，PIM 为 10 µs。Prefill 和 Decode 一致。KV 本地读写使用有效带宽。KV 读写、数据传输和 AllReduce 不额外收取计算启动开销。链路带宽、每次传输 2 µs 和两个加载重叠系数 1、0.5 保持不变。
-- 三个模型用 `qwen3-4b`、`qwen3-8b`、`qwen3-14b`。包括全部 decoder 层、末位置归一化和按词表 TP4 的 LM Head，不含输入 embedding 和采样。矩阵权重、激活与 KV 用 16 位。归一化权重用 32 位，Q/K 归一化并入投影，每个 rank 各存一份缩放向量。QK 和 SV 可分开放置。PIM 分片 j 固定在 PIM j。PPO 保留九个决策，末归一化和输出头跟随 FFN_W2。
-- A/C 读取五条时间线，B/D 统计四个 PIM 分片的合计驻留比例。C8/C22 沿用旧实验的选项名，按设备增加两维活跃度，TP4 下网络输入为 10/24 维，另有一维模型 ID 用于路由。禁止混用新旧权重、基线或硬件配置。
-- 当前训练仍按同步批次从冷态开始，完整 Prefill 后每四个 Decode token 刷新一次放置。热启动比较在训练后单独执行。论文中的到达轨迹、连续批处理和分块 Prefill 不在本次同步批次验收范围内。
+System 2 的连续批次使用 `fast_model.serving_cycles`。表中是 PyTorchSim 240 GB/s 和 ATLAS PIM2 的单 rank 仿真周期，除以设备 MHz 即为微秒。按模型隐藏宽度、算子和行数取值，W3 与同形 W1 共表。每一行数都指实际参与该算子的行数，末层和输出头只统计实际出 token 的请求。
 
-## 运行与复核
+- NPU 的 Q/K/V/O/W1/W3/W2 在 4、128 行间线性插值，4 行以下用最近点。超过 128 行，以 128 行周期为起点，剩余行按 80% 算力、70% 带宽的 Roofline 增加计算和激活时间，避免重复收取权重读取和启动。LM Head 只在已标定的 4 行使用对应周期。PIM 矩阵仍按 95% 算力、90% 带宽估计。
+- 两侧 Q/K 归一化及 RoPE 合计，分别跟随 Q/K。环形通信后执行本地 Reduce Add。残差 Add 和 Prefill 的归一化、SwiGLU 使用同一组行数表。Decode 的归一化和 SwiGLU 继续用密集的 BS 查表。原版 Bifocal 只汇总节点开销，逐节点打分独立于 PPO。
+- `attention_per_request` 按每条请求执行矩形 QK、Softmax、SV。因果掩码不减少这条后端路径的 GEMM 工作量。不同设备上的 QK 和 SV 可跨请求重叠。同形请求共享成本查询，仍然逐条计时。
+- System 1 保留原来的 310P3 和 MPW 计时。Het-Infer 的 PIM1 尚未接通，不能据此宣称 System 1 的混合推理已校准。
 
-在独立工作树的 `SB3_PPO_MultiModel` 中使用项目已有的 Python 环境。以下为短测，正式训练请另选工作量和预算。训练默认使用 [Qwen3-4B](configs/fast_qwen4b.json)。[三模型示例](configs/fast_qwen3.json) 覆盖 BS4、P128、D16。每次运行使用新目录。对论文系统始终显式传入 `--hardware`，Bifocal 热回放脚本省略该选项时默认仍为 ATLAS 16 通道硬件。
+**计时**　本地 Roofline 算子耗时为 `max(F / (u_c × P), B / (u_m × BW)) + launch`。P 用 FLOP/s，BW 用 B/s。B 含本地权重读取和激活读写。权重命中只免去外部加载。相同形状的算子在一次 forward 内共用本地耗时，排队、驻留和逐出逐次计算。
+
+- `fast_model.utilization` 是默认算力和本地带宽利用率，均为 0.9。仅查表版本用 `fast_model.matmul_utilization` 覆盖 Prefill 和 Decode 中的 Q、K、V、O、QK、SV、FFN W1/W2/W3 和 LM Head。两项系数分别为 `compute` 和 `bandwidth`。不改动向量查表、独立 KV 写入、权重传输或互连开销。
+- `system1_lut32` 的 NPU 为 80% / 90%，PIM 为 50% / 90%。`system2_lut32` 的 NPU 为 80% / 70%，PIM 为 95% / 90%。这些是矩阵计时系数，峰值硬件配置不变。
+- `fast_model.launch_us` 在公式路径按计算分片收取，NPU 为 1 µs，PIM 为 10 µs（`system2_lut32` 为 0 µs）。KV 读写、数据传输和 AllReduce 不另加计算启动。链路启动 1 µs。固定批次保留加载重叠系数 1、0.5。连续批次由端口与依赖决定重叠。
+- 三个模型用 `qwen3-4b`、`qwen3-8b`、`qwen3-14b`。包括全部 decoder 层、末位置归一化和按词表 TP4 的 LM Head，不含输入 embedding 和采样。矩阵权重、激活与 KV 用 16 位。归一化权重用 32 位，Q/K 归一化并入投影，每个 rank 各存一份缩放向量。QK 和 SV 可分开放置。System 1 的四个分片共用一块 NPU。System 2 的分片 j 只能在 NPU j 和 PIM j 之间选择，固定批次把 K/V 写入 PIM j，连续批次按生产和消费位置管理。PPO 保留九个决策，末归一化和输出头跟随 FFN_W2。
+- 历史同步批次的 C8/C22 输入为 10/24 维（System 1）和 13/27 维（System 2）。连续批次对应 9/23 和 12/26 维。训练时另外追加一维模型 ID 路由，导出后去掉。
+- 带有 `serving` 的工况按到达轨迹训练，每次 forward 重新决策。未设置该字段的历史工况仍按同步批次从冷态开始，默认每四个 Decode token 重选一次放置。
+
+## Decode 分算子查表
+
+使用 `--hardware system1_lut32` 或 `--hardware system2_lut32`。两者沿用 TP4 和 4 × 8 GiB 的 PIM 容量。PPO、PD、Bifocal 共用计时入口。原有公式配置和已保存的运行目录保留，切换计时后须在新配置下生成对应基线。
+
+- [System 1](configs/system1_lut32.json) 在 `fast_model.decode_lut` 内记录微秒。310P3 只有 1 个目标形状有直接记录，MPW 有 5 个。每设备 40 个表项中的其余点由同设备 `system1_vector32` 参数离线估计，直接观测点列在各自的 `reference_us`。两者的分片 Softmax 均缺直接观测，使用 KV 1 与 8192 两个估计端点。
+- [System 2](configs/system2_lut32.json) 在同一位置保存 PyTorchSim 和 ATLAS 各 208 个仿真周期。PyTorchSim 以 940 MHz 换算，Softmax 按 KV 能否被 128 整除分组。ATLAS 单 rank 以 883.6 MHz 换算，Softmax 直接使用 23 个 KV 点。ATLAS 的工作量为 RMSNorm 5N、SwiGLU 6N、Softmax 向量代理 5N，N 为元素数。
+- Decode 的 LN 和 FinalNorm 按隐藏宽度、SwiGLU 按分片 FFN 宽度选表，按实际 BS 插值。Softmax 按等长组的分片 Q 头数选表，先按 KV 插值，再按组内 BS 插值。BS 表点为 1、4、8、16。表内线性插值，越界取最近端点。已验证网格为 BS1 至 16、KV 129 至 8192 内的抽样点。
+- 旧 Decode 表的公式为 `launch_us + max(查表本体微秒, 本地读写字节 / (0.9 × 带宽GB/s × 1000))`。完整仿真周期表的用法见上方“训练与部署对齐”。
+
+## 可选的逐设备 Decode 公式
+
+`--hardware system1_vector32` 和 `--hardware system2_vector32` 分别使用 [System 1](configs/system1_vector32.json) 和 [System 2](configs/system2_vector32.json) 的 4 × 8 GiB PIM 实验配置。PPO、固定策略和 Bifocal 使用相同的后端。默认 `system1`、`system2` 保持原有容量和 Roofline 计时。
+
+仅对 Decode 的 LN（含 FinalNorm）、Softmax、SwiGLU，按每个实际分片或等长请求组估算。三个算子共用设备的 `fast_model.decode_vector` 参数。令 R 为行数（Softmax 为当前组 BS 乘本分片 Q 头数，其余为 BS），F 为该节点已有工作量。时间单位为 μs。
+
+```text
+groups = ceil(R / parallel_rows)
+body = fixed_us + groups * (per_group_us + per_1024_ops_us * F / (1024 * R))
+total = launch_us + max(body, local_memory_us)
+```
+
+本地带宽利用率仍为 0.9。设备本体不重复乘利用率。NPU、PIM 启动各为 1、10 μs。矩阵乘、Prefill、残差 Add 和通信不变。新配置沿用同容量对照的参数，重新评测时需要同配置基线。
+
+这是小样本拟合的实验选项。310P3 按八行并行近似，原始 Decode 仅有 BS1，分片 SwiGLU 和 Softmax 需要补测。MPW 只有原始 RTL 的归一化与单个激活点，PyTorchSim 为算子时序记录，两者的独立 Softmax 均为外推。ATLAS 的独立 Softmax 使用等效向量工作量。不要据此声称真实设备或端到端精度。
+
+## 三模型 PPO 热启动训练
+
+System 2 的 512 MAC 正式训练使用 [system2_lut32.json](configs/system2_lut32.json) 和 [fast_qwen3_432.json](configs/fast_qwen3_432.json)。两组设备均为 TP4，NPU 每片 240 GB/s、16 GiB，PIM 每片 512 GB/s、8 GiB。每个 PIM 的矩阵峰值为 0.9048064 TFLOP/s。部署回放时将互连设为 128 GB/s、1 µs。
+
+正式工况按 [原 432 组训练配置](configs/multimodel432.json) 的顺序逐行对应，三个模型换成 Qwen3-4B、8B、14B。每个模型均覆盖 BS 1、4、8、16，输入和输出长度各取 64、256、512、1024、2048、4096。全部 432 组用于训练和周期评估，无单独留出。连续批处理按 forward 决策，不使用旧版 256 的动作刷新上限。热启动时双侧预热权重，KV 初始为空。PPO 按每次 forward 决策，PD 奖励使用连续批处理执行器重新生成的基线。下列命令在本目录、已激活项目环境时运行。
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONHASHSEED=0
+export MPLCONFIGDIR="$PWD/.mpl-cache"
+hw=system2_lut32
+spec=configs/fast_qwen3_432.json
+out="runs/s2_atlas512_c8_seed0_$(date +%Y%m%d_%H%M%S)"
+mkdir "$out"
+python -m dops_sb3.fixed_baselines "$spec" "$out/fixed.json" --workers 24 --hardware "$hw" &&
+python -m dops_sb3.train --hardware "$hw" --workloads "$spec" --fixed-baselines "$out/fixed.json" \
+  --variant C8 --hidden-size 64 --seed 0 --n-envs 24 --model-heads --reward-baseline pd \
+  --ent-coef 0 --total-timesteps 1002240 --final-only --out "$out/ppo" &&
+python -m dops_sb3.verify_run "$out/ppo" --workers 24 &&
+python -m dops_sb3.serving.export_hetinfer "$out/ppo"
+```
+
+### 小规模验证
+
+[fast_qwen3.json](configs/fast_qwen3.json) 是等长请求示例，[fast_serving_trace.json](configs/fast_serving_trace.json) 包含错峰到达的长短请求。二者都走 `dops_sb3/serving/`，覆盖 Qwen3-4B、8B、14B。示例用于短测，正式实验需要另选轨迹与训练预算。以下命令在本目录执行，修改硬件、请求、冷热或调度参数后重新生成基线。
+
+```bash
+source ../../.venv/bin/activate
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONHASHSEED=0
+export MPLCONFIGDIR="$PWD/.mpl-cache"
+hw=system2_lut32
+spec=configs/fast_serving_trace.json
+out="runs/${hw}_serving_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$out"
+python -m dops_sb3.fixed_baselines "$spec" "$out/fixed.json" --workers 3 --hardware "$hw"
+python -m dops_sb3.train --hardware "$hw" --workloads "$spec" \
+  --fixed-baselines "$out/fixed.json" --model-heads --reward-baseline pd \
+  --variant C22 --hidden-size 88 --seed 0 --n-envs 3 --smoke --out "$out/ppo"
+python -m dops_sb3.verify_run "$out/ppo" --workers 2
+```
+
+### 请求、内存和奖励
+
+- `serving` 中 `batch=16`、`budget=512`、`chunk=128` 分别是最大请求数、每次 forward 的总 token 预算和单条 Prefill 的块长。工况可以用 `batch/prefill_len/decode_len` 表示同时到达的请求，也可按示例写 `trace_id/requests`。每条请求有唯一的 `request_id`、到达毫秒 `arrival_ms`、`input_length` 和 `output_length`。不同模型分别组批。
+- 调度顺序为 Decode、未结束的 Prefill、新请求。最后一块 Prefill 产生首 token，输出 D 个 token 再跑 D−1 次 Decode。失败时丢弃本次内存和时间线，去掉最后一行后重新决策，仅记录一次零耗时的延后。单条也放不下时直接报告容量错误。
+- KV 在 K/V 生产侧按 16 token 分块，按需向 QK/SV 的设备补齐缺行。先回收冗余副本，再按 LRU 淘汰权重，再迁移未锁定 KV。工作区在 forward 结束时释放，完成请求的 KV 同时回收。TP 组内等分，按每个 rank 限额检查。System 1 一块 NPU，System 2 四块 NPU。
+- `warm=true` 为默认值。每个模型在两侧各跑一条输入、输出均为 1 的请求，经同一内存管理器建立权重快照，释放 KV。每条轨迹从同样的快照副本开始，轨迹内跨请求保留权重。初始加载只计入 `warmup_s`。命中后仍计算本地读权重和算子开销，装不下或被淘汰的权重在缺失时重新计 Host 传输。设 `warm=false` 可复测空缓存。不同轨迹或模型之间不共享可变缓存。
+- PPO 使用 C8 或 C22、多头和 PD 奖励。输入依次是上次已完成 forward 的 NPU、PIM 忙率，候选行的历史总长、输入 token 总数、出 token 行数、请求数（各取 log1p），C22 再追加 14 项权重驻留。PD 总时延只用于奖励和指标，避免向策略泄漏后续请求。旧版含时间特征的策略需要重新训练。
+- PD 对混合候选先提交 Decode 到 PIM，再提交同批 Prefill 到 NPU。两次开销都计入 PD 基线。每步奖励为负的耗时增量除以同轨迹同初态 PD 总时延，从首次到达到最后完成。热态 `speedup` 为 PD 时延除以策略时延。TTFT 和端到端延迟为请求均值，TPOT 排除只输出一个 token 的请求。
+- `train.monitor.csv` 记录每条轨迹的 `weight_load_B`、`forwards` 和 `admission_deferrals`。在 `summary.json` 的 `final.workloads` 查看实测轨迹的模拟耗时、`traffic_B`、`cache_stats`、`peak_bytes_per_rank` 和 `warmup_s`。轨迹工况的 batch 为请求总数，两个长度为最大值，仅用于报告和排序。
+- 运行 `python -m pytest -q tests/test_serving.py tests/test_fast_systems.py tests/test_native_bifocal.py tests/test_bifocal_admission.py` 核对接口、调度、内存和计时。
+
+### 导出到 Het-Infer
+
+```bash
+python -m dops_sb3.serving.export_hetinfer "$out/ppo"
+# 需要部署周期评估最优策略时，显式选择对应文件。
+python -m dops_sb3.serving.export_hetinfer "$out/ppo" --checkpoint best/best_model.zip
+```
+
+按模型选择 `hetinfer/last_model/qwen3-4b.zip` 等文件，或 `hetinfer/best_model/` 下对应文件。导出保留共享 MLP、选定的动作头和价值头，文件为标准 SB3 PPO，部署机无需安装 DOPS。只用于推理，续训使用原多头模型。动作位依次为 Q、K、V、QK、SV、O、W1、W3、W2，0 为 NPU，1 为 PIM。Het-Infer 的 `--state` 必须对应训练变体，省略 `--pd-reference`。
+
+Het-Infer 原版 MICRO 配置是 481.28 GB/s。仅设置 `--bandwidth 128 --launch 1` 只会改交换链路。System 2 需另选 8 通道 1875 MT/s、16 GiB 的 240 GB/s 配置和独立缓存。验证机隔离目录 `/home/jiaqiy/workspace/Het-Infer/runs/dops-transfer-1225-2135/system2` 包含这一配置及固定预热路由，上级目录的 `system2.patch` 记录了相对原版的改动。14B 的 10 头、32×32 因果 Softmax 在该验证目录使用 64 行分块，原默认分块编译失败。未推送或替换现有 Het-Infer 版本。
+
+两边需要使用相同请求、模型、TP、batch、budget、chunk 和热态。容量允许时用独立的两步预热轨迹和 `--warmup-route 000000000,111111111` 在两侧建立驻留，确认无存活 KV。容量不足时逐项核对初态，缺页必须计费。默认 `fast_qwen3.json` 取 chunk 128，核对周期的独立短轨迹取 32，两组开销不可直接混用。
+
+## 历史固定批次对照
+
+在独立工作树的 `SB3_PPO_MultiModel` 中使用项目已有的 Python 环境。以下为短测，正式训练请另选工作量和预算。旧版单模型默认使用 [Qwen3-4B](configs/fast_qwen4b.json)。[三模型示例](configs/fast_qwen3_fixed.json) 覆盖 BS4、P128、D16。每次运行使用新目录。对论文系统始终显式传入 `--hardware`，Bifocal 热回放脚本省略该选项时默认仍为 ATLAS 16 通道硬件。
 
 ```bash
 source ../../.venv/bin/activate
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONHASHSEED=0
 export MPLCONFIGDIR="$PWD/.mpl-cache"
 python -m pytest -q tests/test_fast_systems.py
-for hw in system1 system2; do
+for hw in system1_lut32 system2_lut32; do
   root="runs/${hw}_$(date +%Y%m%d_%H%M%S)"
   mkdir -p "$root"
-  python -m dops_sb3.fixed_baselines configs/fast_qwen3.json "$root/fixed.json" --workers 1 --hardware "$hw"
-  python -m dops_sb3.train --hardware "$hw" --workloads configs/fast_qwen3.json \
+  python -m dops_sb3.fixed_baselines configs/fast_qwen3_fixed.json "$root/fixed.json" --workers 1 --hardware "$hw"
+  python -m dops_sb3.train --hardware "$hw" --workloads configs/fast_qwen3_fixed.json \
     --fixed-baselines "$root/fixed.json" --model-heads --reward-baseline pd \
     --variant C8 --hidden-size 64 --seed 0 --n-envs 3 --smoke --out "$root/ppo"
   python -m dops_sb3.verify_run "$root/ppo" --workers 2
-  python -m dops_sb3.bifocal_warm_search --hardware "$hw" --model-variant qwen3-4b \
-    --resident --candidates configs/fast_bifocal.json --case 4 128 16 --workers 2 \
-    --ppo-run "$root/ppo" --out "$root/compare"
-  python -m dops_sb3.bifocal_phase_grid --sources "$root/compare" \
-    --prefill R016 R023 --decode R016 R023 --workers 2 --out "$root/grid"
+  for size in 4b 8b 14b; do
+    python -m dops_sb3.bifocal_warm_search --hardware "$hw" --model-variant "qwen3-$size" \
+      --case 4 128 16 --workers 3 --ppo-run "$root/ppo" --out "$root/compare_$size"
+  done
 done
 ```
 
-`--ppo-run` 可省略。指定时按完整工况取 Final 动作并核对冷态时延。PD、PPO 和 Bifocal 均从空缓存开始，固定计划跑一轮冷启动和三轮热启动。每轮释放 KV、保留权重，三轮热态 Prefill 加完整 Decode 的均值写入 `compare/all.csv`。R016、R023 开启前瞻，R000 为关闭前瞻的对照。交叉回放保留每段顺序，`grid/best_by_case.csv` 仅从开启前瞻的组合中选优。规划和策略推理的主机耗时不计入模拟时延。
+`--ppo-run` 可省略。指定时按完整工况取 Final 动作并核对冷态时延。PD、PPO 和 Bifocal 均从空缓存开始，固定计划跑一轮冷启动和三轮热启动。每轮释放 KV、保留权重，三轮热态 Prefill 加完整 Decode 的均值写入 `compare_<size>/all.csv`。主机规划和策略推理耗时不计入模拟时延。
+
+### 容量准入与六组热启动参数
+
+等长、同时到达的请求可以使用 `--admission`。每个 PIM rank 先留出一个 LM Head 权重分片和这一批的输入输出，再按 16 token 分块的完整 KV 预算计算可以同时执行的请求数。PD 和 Bifocal 按相同顺序分批。完成一批后释放 KV，权重缓存和时钟跨批保留。所有子批次合计为一轮，输出 `all.csv` 中的 `sizes` 和整轮时延。省略此选项仍使用固定 BS。该入口支持论文系统上的 PD 和驻留感知 Bifocal。
+
+`bifocal_warm_search` 按 `--hardware` 和 `--model-variant` 选择 `configs/fast_bifocal/` 中的参数，向量公式复用同系统基础配置的候选。显式传入 `--candidates` 可覆盖选择。历史 `bifocal_warm` 的 C78 对照保留原参数。
+
+- `rank_first_decode=true` 只在 Decode 先按向上秩从就绪节点中选一个，再用 Bifocal 前瞻评分选设备。
+- `fixed_prefill=true` 与 PD 共用 NPU Prefill，Decode 继承同一批次的 KV 和权重状态。System 2 的三组参数采用该设置。省略或设为 `false` 时，Prefill 仍由 Bifocal 联合选择。两个开关只作用于 Bifocal，不改变 PPO 的动作或 PD 奖励。
+
+```bash
+hw=system2
+size=8b
+python -m dops_sb3.bifocal_warm_search --hardware "$hw" --model-variant "qwen3-$size" \
+  --admission --candidates "configs/fast_bifocal/${hw}_${size}.json" \
+  --case 4 128 128 --workers 2 --out "runs/compare_${hw}_${size}_$(date +%Y%m%d_%H%M%S)"
+```
+
+这里的准入仅用于整批 Prefill 与单步 Decode 的比较，未改变 PPO 的训练和奖励。
+
+### 矩阵乘标定后的查表配置
+
+下面的命令重算 System 2 的 PD 和 Bifocal。换为 `system1_lut32` 可以复核 System 1。
+
+```bash
+hw=system2_lut32
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONHASHSEED=0
+for size in 4b 8b 14b; do
+  python -m dops_sb3.bifocal_warm_search --hardware "$hw" --model-variant "qwen3-$size" \
+    --case 4 128 128 --workers 2 --out "runs/compare_${hw}_${size}_$(date +%Y%m%d_%H%M%S)"
+done
+```
+
+下表记录 2026-12-25 更改启动、互连及 NPU 带宽前的固定批次实验。旧硬件调参使用每组 80 项选参、20 项验证。每组固定一套参数，按三轮热启动的平均整批时延计算逐工况降时，再将 100 项等权平均。均使用 `rank_first_decode=true`、`lambda=0`、`plan_hint_max=1`、`eta=0`。
+
+| 系统 | Qwen3 | h | gamma | amort_alpha | 相对 PD 平均降时 |
+|---|---|---:|---:|---:|---:|
+| System 1 | [4B](configs/fast_bifocal/system1_lut32_4b.json) | 5 | 0.4 | 0 | 28.43% |
+| System 1 | [8B](configs/fast_bifocal/system1_lut32_8b.json) | 5 | 0.4 | 0 | 27.81% |
+| System 1 | [14B](configs/fast_bifocal/system1_lut32_14b.json) | 5 | 0.4 | 0 | 34.11% |
+| System 2 | [4B](configs/fast_bifocal/system2_lut32_4b.json) | 4 | 1.0 | 0 | 18.43% |
+| System 2 | [8B](configs/fast_bifocal/system2_lut32_8b.json) | 6 | 0.1 | 0.35 | 20.17% |
+| System 2 | [14B](configs/fast_bifocal/system2_lut32_14b.json) | 5 | 0.575 | 0.45 | 32.53% |
+
+System 2 采用固定 Prefill 的 4N4P 主对照，300 项平均降时 23.71%。PD 有 20 项热态 Decode 平均每步重载至少 1 GB 权重，其余 280 项平均降时 18.92%。System 2 明细见 `runs/lut32_4n4p_20261225_1601/results/comparison.csv` 的 `red` 列。System 1 明细及旧 1N4P 结果见 `runs/lut32_matmul_bifocal_20261225_1441/results/all_600.csv`。
 
 ---
 

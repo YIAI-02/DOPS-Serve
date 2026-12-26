@@ -30,6 +30,7 @@ class PlanLabel:
     # Optional: which dimension is used for KV partitioning ('layer' or 'kv_head').
     kv_partition_dim: str = "kv_head"
     tp_pims: tuple[str, ...] = ()
+    tp_npus: tuple[str, ...] = ()
     qk_sv_same_device: bool = False
 
     # ---- PIM static weight budget ----

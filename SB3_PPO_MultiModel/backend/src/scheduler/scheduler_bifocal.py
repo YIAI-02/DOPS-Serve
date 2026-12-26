@@ -22,6 +22,7 @@ class BifocalScheduler(HEFTScheduler):
         # the oldest hints when exceeding SCHED_JOINT_LK_PLAN_HINT_MAX.
         self._plan_hint: Dict[str, str] = {}
         self._rng = random.Random(rand_seed)
+        self.rank_first_decode = False
         self._weight_plan_hint: Dict[str, str] = {}
         self._model_total_weight_bytes: Optional[int] = None
         self._weight_chain_hits: Dict[str, float] = defaultdict(float)
@@ -653,9 +654,12 @@ class BifocalScheduler(HEFTScheduler):
             opts: List[str] = []
             # TP4 固定映射时，后继算子只在所属 rank 上前瞻。
             shard = node.attrs.get("head_shard", node.attrs.get("ffn_shard"))
-            pim = (self.cluster.devices[self.label.tp_pims[shard]]
-                   if self.label.tp_pims and shard is not None else rep_pim)
-            rep_by_type = {"npu": rep_npu, "pim": pim}
+            if self.label.tp_pims and shard is not None:
+                npu = self.cluster.devices[self.label.tp_npus[shard]]
+                pim = self.cluster.devices[self.label.tp_pims[shard]]
+            else:
+                npu, pim = rep_npu, rep_pim
+            rep_by_type = {"npu": npu, "pim": pim}
             representatives.append(rep_by_type)
             for t in ("npu", "pim"):
                 rep = rep_by_type.get(t)
@@ -970,7 +974,8 @@ class BifocalScheduler(HEFTScheduler):
         # Instead, pick from the whole READY set by the lookahead chain score.
         exec_types = tuple(self._executor_device_types())
         num_exec = int(sum(len(self.cluster.devices_by_type(t)) for t in exec_types))
-        use_chain_select = bool(use_lookahead) and num_exec > 1
+        # 可选对照只改变就绪节点顺序，设备评分仍执行完整前瞻。
+        use_chain_select = bool(use_lookahead) and num_exec > 1 and not (self.rank_first_decode and phase == "decode")
 
         def _candidates_for(nid: str, node: TaskNode) -> Tuple[List[DeviceSpec], bool]:
             """Return (device_candidates, is_kv_write)."""

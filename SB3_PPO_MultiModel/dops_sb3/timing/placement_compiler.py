@@ -7,8 +7,11 @@ class StaticPlacementCompiler:
 
     def __init__(self, dag, scheduler):
         self.dag, self.scheduler = dag, scheduler
-        pims = sorted(d.name for d in scheduler.cluster.devices_by_type("pim"))
-        self.devices = (scheduler.cluster.devices_by_type("npu")[0].name, *pims)
+        self.npus = tuple(d.name for d in scheduler.cluster.devices_by_type("npu"))
+        self.pims = tuple(sorted(d.name for d in scheduler.cluster.devices_by_type("pim")))
+        self.devices = self.npus + self.pims
+        rank_npus = scheduler.label.tp_npus or (self.npus[0],) * len(self.pims)
+        self.shard_devices = tuple(zip(rank_npus, self.pims, strict=True))
         self.order = tuple(dag.topological())
         self.fixed_devices = {}
         nodes = []

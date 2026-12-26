@@ -2,10 +2,43 @@
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from typing import Optional
 
 from hardware import DeviceSpec
 from .shared import WeightComputeStageBreakdown
+
+_MATMUL_OPS = {"Q", "K", "V", "O", "QK", "SV", "FFN_W1", "FFN_W2", "FFN_W3", "LM_HEAD"}
+
+
+def _interp(axis, values, x):
+    """表内线性插值，超出标定范围取同侧端点。"""
+    i = bisect_left(axis, x)
+    if i == 0 or i == len(axis):
+        return values[0] if i == 0 else values[-1]
+    if axis[i] == x:
+        return values[i]
+    fraction = (x - axis[i - 1]) / (axis[i] - axis[i - 1])
+    return values[i - 1] + fraction * (values[i] - values[i - 1])
+
+
+def _decode_lut_s(lut, node, dev, batch, seq_len):
+    op = node.name.upper()
+    table = lut[dev.type][op]
+    batches = lut["batch"]
+    if op == "SOFTMAX":
+        # 查当前等长请求组的实际 KV 长度和本分片头数。仅 PyTorchSim 分开对齐与非对齐长度。
+        kv = node.attrs.get("kv_len", seq_len)
+        grid = table["all"] if "all" in table else table["aligned" if kv % 128 == 0 else "other"]
+        rows = grid[str(node.attrs["q_heads"])]
+        if batch in batches:
+            value = _interp(grid["kv"], rows[batches.index(batch)], kv)
+        else:
+            value = _interp(batches, [_interp(grid["kv"], row, kv) for row in rows], batch)
+    else:
+        width = node.attrs["dim" if op == "LN" else "ffn_dim"]
+        value = _interp(batches, table[str(width)], batch)
+    return value / (dev.freq_ghz * 1e9) if lut["unit"] == "cycles" else value * 1e-6
 
 
 class CostModelComputeMixin:
@@ -25,9 +58,30 @@ class CostModelComputeMixin:
     def _fast_stage(self, node, dev, batch, seq_len, phase, weight_bytes):
         rd, wr = self.estimate_activation_bytes(node, batch, seq_len, phase)
         rd += weight_bytes
-        memory = self.pim_mem_time(rd, wr, dev) if dev.type == "pim" else self.mem_time(rd + wr, dev)
-        compute = self.flop_time(self.estimate_flops(node, batch, seq_len, phase), dev)
+        flops = self.estimate_flops(node, batch, seq_len, phase)
+        op = node.name.upper()
         launch = self.kernel_launch_overhead_s(node.name, dev, phase=phase)
+        # 分设备校准仅作用于矩阵乘的本地读写和算力，独立的 KV 写入、权重加载等沿用原路径。
+        if op in _MATMUL_OPS and dev.type in self.matmul_utilization:
+            rates = self.matmul_utilization[dev.type]
+            memory = (rd + wr) / (dev.mem_bw_GBs * 2**30 * rates["bandwidth"])
+            compute = flops / (dev.tflops * 1e12 * rates["compute"])
+            return memory, compute, launch
+
+        memory = self.pim_mem_time(rd, wr, dev) if dev.type == "pim" else self.mem_time(rd + wr, dev)
+        lut = self.fast_model.get("decode_lut")
+        vector = self.fast_model.get("decode_vector")
+        if lut and phase == "decode" and dev.type in lut and op in lut[dev.type]:
+            compute = _decode_lut_s(lut, node, dev, batch, seq_len)
+        elif vector and phase == "decode" and dev.type in vector and op in ("LN", "SOFTMAX", "SWIGLU"):
+            # 同一设备共用一组系数。Softmax 每个分片的每个 Q 头对应一行。
+            coeff = vector[dev.type]
+            rows = batch * (node.attrs["q_heads"] if op == "SOFTMAX" else 1)
+            groups = math.ceil(rows / coeff["parallel_rows"])
+            per_group = coeff["per_group_us"] + coeff["per_1024_ops_us"] * flops / (1024 * rows)
+            compute = (coeff["fixed_us"] + groups * per_group) * 1e-6
+        else:
+            compute = self.flop_time(flops, dev)
         return memory, compute, launch
 
     def weighted_compute_stage(self, node, dev, label, batch, seq_len, phase, *, resident_weight_fmt):

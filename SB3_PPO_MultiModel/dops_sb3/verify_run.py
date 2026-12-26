@@ -12,7 +12,7 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 
 from .env import PlacementEnv
 from .execution import ROOT, model_shapes
-from .train import evaluate_policy, evaluate_workloads, write_json
+from .train import evaluate_policy, evaluate_workloads, placement_env, write_json
 
 
 def verify_run(out, workers=1):
@@ -40,7 +40,9 @@ def verify_run(out, workers=1):
         if "model_variant" in workloads["train"][0]:
             assert json.loads((out / "model_shapes.json").read_text()) == model_shapes(workloads["train"] + workloads["heldout"])
             assert sum(summary["model_episode_counts"].values()) == summary["complete_episodes"]
-        env = PlacementEnv(environment=environment, variant=summary["variant"], workloads=workloads["train"] + workloads["heldout"],
+        assert experiment.get("serving") == workloads.get("serving")
+        env = placement_env(environment=environment, variant=summary["variant"], serving=workloads.get("serving"),
+                           workloads=workloads["train"] + workloads["heldout"],
                            normalizations=summary["normalization_by_workload_s"],
                            reward_normalizations=summary.get("reward_normalization_by_workload_s"),
                            max_refresh_interval=workloads.get("max_refresh_interval"),
@@ -67,7 +69,7 @@ def verify_run(out, workers=1):
             assert assess(PPO.load(path, device="cpu")) == summary[name]
     if workloads:
         if workloads["heldout"]:
-            assert evaluate_workloads(final, env, workloads["heldout"]) == summary["generalization"]
+            assert evaluate_workloads(final, env, workloads["heldout"], workers) == summary["generalization"]
         assert sum(summary["workload_counts"].values()) == summary["complete_episodes"]
         if "decode_len" in workloads["train"][0]:
             experiment = json.loads((out / "experiment.json").read_text())
@@ -75,8 +77,12 @@ def verify_run(out, workers=1):
                 monitor = list(csv.DictReader(line for line in handle if not line.startswith("#")))
             counts = Counter(r["workload"] for r in monitor)
             assert all(counts[key] == count for key, count in summary["workload_counts"].items())
-            lengths = experiment["episode_steps_by_workload"]
-            assert all(int(r["l"]) == lengths[r["workload"]] for r in monitor)
+            if "serving" in experiment:
+                assert all(int(r["l"]) == int(r["forwards"]) + int(r["admission_deferrals"]) for r in monitor)
+                assert sum(int(r["batch"]) for r in monitor) == summary["complete_requests"]
+            else:
+                lengths = experiment["episode_steps_by_workload"]
+                assert all(int(r["l"]) == lengths[r["workload"]] for r in monitor)
             assert sum(int(r["l"]) for r in monitor) + summary["unfinished_steps"] == final.num_timesteps
             history = json.loads((out / "eval/workloads.json").read_text())
             period = experiment["evaluation_interval_steps"]

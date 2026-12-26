@@ -630,9 +630,10 @@ class SchedulerBaseHelperMixin:
             host_name = str(getattr(host, "name", "")) if host is not None else ""
             return dev_name == host_name
 
-        if self.label.tp_pims and dev_type == "pim":
+        if self.label.tp_pims and dev_type in ("npu", "pim"):
             shard = attrs.get("head_shard", attrs.get("ffn_shard"))
-            if shard is not None and dev_name != self.label.tp_pims[shard]:
+            ranks = self.label.tp_npus if dev_type == "npu" else self.label.tp_pims
+            if shard is not None and dev_name != ranks[shard]:
                 return False
 
         if self.label.qk_sv_same_device and name_up in ("SOFTMAX", "SV"):

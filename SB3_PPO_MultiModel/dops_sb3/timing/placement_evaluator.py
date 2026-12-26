@@ -168,6 +168,11 @@ class FixedPlacementEvaluator(PlacementEvaluator):
             label.tp_pims = tuple(label.kv_heads_by_pim)
             if len(label.tp_pims) != cfg["tp_qkv_effective"] or len(label.tp_pims) != cfg["tp_ffn_effective"]:
                 raise ValueError("Pinned TP requires one attention and FFN shard per PIM")
+            npus = tuple(d.name for d in cluster.devices_by_type("npu"))
+            if len(npus) not in (1, len(label.tp_pims)):
+                raise ValueError("Pinned TP requires one shared NPU or one NPU per shard")
+            # 单 NPU 复用同一设备，多 NPU 按分片与 PIM 一一对应。
+            label.tp_npus = npus * len(label.tp_pims) if len(npus) == 1 else npus
         label.qk_sv_same_device = cfg.get("qk_sv_same_device", False)
         cost = RaggedCostModel(cluster, cfg)
         scheduler = ContinuousScheduler(cluster, cost, label, batch=1, seq_len=cfg["prefill_len"],

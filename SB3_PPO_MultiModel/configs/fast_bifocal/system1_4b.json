@@ -1,0 +1,11 @@
+{
+  "Bifocal": {
+    "rank_first_decode": true,
+    "h": 4,
+    "gamma": 0.4,
+    "lambda": 0,
+    "plan_hint_max": 1,
+    "eta": 0,
+    "amort_alpha": 0
+  }
+}

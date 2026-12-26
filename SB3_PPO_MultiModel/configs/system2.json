@@ -10,7 +10,7 @@
   "kv_block_tokens": 16,
   "fast_model": {
     "utilization": 0.9,
-    "launch_us": {"npu": 5, "pim": 10}
+    "launch_us": {"npu": 1, "pim": 10}
   },
   "npu_backend": "fast",
   "pim_fast_mode": true,
@@ -23,9 +23,9 @@
   "hardware": {
     "topology": "switch",
     "bandwidth_unit": "GB/s",
-    "link_bw_GBs": 64,
+    "link_bw_GBs": 128,
     "link_defaults": {
-      "latency_us": 2,
+      "latency_us": 1,
       "flit_size_B": 0
     },
     "runtime_capacity_ratio": 1.0,
@@ -42,7 +42,34 @@
         "type": "npu",
         "arch": "TPUv3_MXU",
         "tflops": 61.60384,
-        "mem_bw_GBs": 481.28,
+        "mem_bw_GBs": 240,
+        "mem_capacity_GB": 16,
+        "freq_ghz": 0.94
+      },
+      {
+        "name": "PyTorchSim_NPU1",
+        "type": "npu",
+        "arch": "TPUv3_MXU",
+        "tflops": 61.60384,
+        "mem_bw_GBs": 240,
+        "mem_capacity_GB": 16,
+        "freq_ghz": 0.94
+      },
+      {
+        "name": "PyTorchSim_NPU2",
+        "type": "npu",
+        "arch": "TPUv3_MXU",
+        "tflops": 61.60384,
+        "mem_bw_GBs": 240,
+        "mem_capacity_GB": 16,
+        "freq_ghz": 0.94
+      },
+      {
+        "name": "PyTorchSim_NPU3",
+        "type": "npu",
+        "arch": "TPUv3_MXU",
+        "tflops": 61.60384,
+        "mem_bw_GBs": 240,
         "mem_capacity_GB": 16,
         "freq_ghz": 0.94
       },
@@ -51,7 +78,7 @@
         "type": "pim",
         "arch": "ATLAS_8ch",
         "pim_type": "accel",
-        "tflops": 3.6192256,
+        "tflops": 0.9048064,
         "mem_bw_GBs": 512,
         "mem_capacity_GB": 8.0,
         "freq_ghz": 0.8836,
@@ -64,7 +91,7 @@
         "type": "pim",
         "arch": "ATLAS_8ch",
         "pim_type": "accel",
-        "tflops": 3.6192256,
+        "tflops": 0.9048064,
         "mem_bw_GBs": 512,
         "mem_capacity_GB": 8.0,
         "freq_ghz": 0.8836,
@@ -77,7 +104,7 @@
         "type": "pim",
         "arch": "ATLAS_8ch",
         "pim_type": "accel",
-        "tflops": 3.6192256,
+        "tflops": 0.9048064,
         "mem_bw_GBs": 512,
         "mem_capacity_GB": 8.0,
         "freq_ghz": 0.8836,
@@ -90,7 +117,7 @@
         "type": "pim",
         "arch": "ATLAS_8ch",
         "pim_type": "accel",
-        "tflops": 3.6192256,
+        "tflops": 0.9048064,
         "mem_bw_GBs": 512,
         "mem_capacity_GB": 8.0,
         "freq_ghz": 0.8836,

@@ -92,6 +92,7 @@ def bifocal_evaluator(params, seed, batch, prompt_length, reservation, environme
                                 batch=batch, seq_len=prompt_length,
                                 buffer=base.buffer, rand_seed=seed)
     scheduler.reset_state()
+    scheduler.rank_first_decode = params.get("rank_first_decode", False)
     scheduler.set_storage_format_map(dict(base.storage_fmt_map))
     evaluator.initial.scheduler = scheduler
     return evaluator
@@ -122,12 +123,16 @@ def bifocal_batch(evaluator, snapshot, params, prompt_length, decode_length, bud
                      "decode_amort_alpha": params["amort_alpha"],
                      "decode_amort_rmin": 1, "decode_amort_reuse_prob": 1.0})
         if step == 0 or token % refresh_interval == 0:
-            if fixed_plans is None:
-                schedule = scheduler.schedule(graph, phase)
-                plan = scheduler.export_fixed_plan(schedule)
-            else:
+            if fixed_plans is not None:
                 plan = fixed_plans[step]
                 schedule = scheduler.schedule_with_plan(graph, phase, plan)
+            elif step == 0 and params.get("fixed_prefill", False):
+                # 与 PD 共用 NPU Prefill；Decode 从本轮写入的 KV 和权重状态继续规划。
+                plan = SharedPlacement(evaluator).plan([0] * len(OPERATORS))
+                schedule = scheduler.schedule_with_plan(graph, phase, plan)
+            else:
+                schedule = scheduler.schedule(graph, phase)
+                plan = scheduler.export_fixed_plan(schedule)
             if save_plans:
                 plans.append({"step": step, "plan": plan})
         else:
@@ -216,7 +221,7 @@ def export_tp_placement(result, out, *, project_shared=False):
     reservation = result["reserved_decode_tokens"]
     evaluator = make_evaluator(result["model_variant"], environment=result["environment"],
                                workload=dict(batch=batch, prefill_len=prompt, decode_len=reservation))
-    npu, *pims = evaluator.compiler.devices
+    compiler = evaluator.compiler
     shards = evaluator.config["tp_qkv_effective"]
     count = evaluator.shape.layer_num * shards
     segments = {}
@@ -229,11 +234,11 @@ def export_tp_placement(result, out, *, project_shared=False):
             for layer in range(evaluator.shape.layer_num):
                 for shard in range(shards):
                     devices = [mapping[f"L{layer}_{op}_s{shard}"] for op in OPERATORS]
-                    allowed = (npu, pims[shard]) if evaluator.config.get("pin_tp_shards") else evaluator.compiler.devices
+                    allowed = compiler.shard_devices[shard] if evaluator.config.get("pin_tp_shards") else compiler.devices
                     assert all(dev in allowed for dev in devices)
-                    writer.writerow([entry["step"], layer, shard, *("NPU" if d == npu else d for d in devices)])
+                    writer.writerow([entry["step"], layer, shard, *("NPU" if len(compiler.npus) == 1 and d == compiler.npus[0] else d for d in devices)])
                     if project_shared:
-                        votes.update(op for op, d in zip(OPERATORS, devices) if d in pims)
+                        votes.update(op for op, d in zip(OPERATORS, devices) if d in compiler.pims)
             if project_shared:
                 segments[entry["step"]] = [votes[op] for op in OPERATORS]
     if not project_shared:

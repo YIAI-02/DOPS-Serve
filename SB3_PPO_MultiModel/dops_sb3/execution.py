@@ -13,7 +13,9 @@ REFRESH_TOKENS = 4
 MODEL_FIELDS = ("layer_num", "hidden_dim", "intermediate_dim", "q_head_num", "kv_head_num")
 MODEL_VARIANTS = ("1.8b", "7b", "14b")
 QWEN3 = ("qwen3-4b", "qwen3-8b", "qwen3-14b")
-HARDWARE = {name: f"configs/{name}.json" for name in ("system1", "system2")}
+HARDWARE = {name: f"configs/{name}.json" for name in (
+    "system1", "system2", "system1_vector32", "system2_vector32", "system1_lut32", "system2_lut32",
+)}
 DEFAULT_ENV = HARDWARE["system1"]
 
 
@@ -68,6 +70,8 @@ def ensure_new_output(path):
 
 
 def workload_key(workload):
+    if "trace_id" in workload:
+        return f"{workload['model_variant']}_trace_{workload['trace_id']}"
     key = f"p{workload['prefill_len']}_b{workload['batch']}"
     if "decode_len" in workload:
         key = f"{key}_d{workload['decode_len']}"
@@ -94,7 +98,7 @@ def request_shape(snapshot, phase, prompt_length=PROMPT_LENGTH):
 class SharedPlacement:
     def __init__(self, evaluator):
         self.compiler = evaluator.compiler
-        self.npu = self.compiler.devices[0]
+        self.npu = self.compiler.npus[0]
         self.rules = {}
         for nid in self.compiler.node_ids:
             node = self.compiler.dag.nodes[nid]
@@ -134,7 +138,7 @@ class SharedPlacement:
             if nid == "L0_LN":
                 continue
             if source in choices:
-                mapping[nid] = self.npu if choices[source] == 0 else self.compiler.devices[shard + 1]
+                mapping[nid] = self.compiler.shard_devices[shard][choices[source]]
         return mapping
 
     def plan(self, actions):

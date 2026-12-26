@@ -30,7 +30,12 @@ class CostModel(CostModelComputeMixin, CostModelEstimateMixin):
             raise ValueError("Weight overlap ratios must be in [0, 1]")
         if not 0 < self.fast_model["utilization"] <= 1:
             raise ValueError("Fast utilization must be in (0, 1]")
+        self.matmul_utilization = self.fast_model.get("matmul_utilization", {})
         for device in ("npu", "pim"):
+            if self.matmul_utilization:
+                rates = self.matmul_utilization[device]
+                if not (0 < rates["compute"] <= 1 and 0 < rates["bandwidth"] <= 1):
+                    raise ValueError(f"Fast {device} matmul utilization must be in (0, 1]")
             if self.fast_model["launch_us"][device] < 0:
                 raise ValueError(f"Negative {device} kernel launch cost")
 

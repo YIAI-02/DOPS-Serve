@@ -1,0 +1,206 @@
+"""一条到达轨迹为一个 episode；每次放置前由 RequestScheduler 选择真实候选行。"""
+from collections import Counter
+from statistics import mean
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from ..execution import OPERATORS, QWEN3, make_evaluator, workload_key
+from .forward import Forward
+from .memory_manager import CapacityError, MemoryManager
+from .request_scheduler import Request, RequestScheduler, Row
+
+
+def requests(workload):
+    if "requests" in workload:
+        return [Request(**r) for r in workload["requests"]]
+    return [Request(str(i), 0, workload["prefill_len"], workload["decode_len"])
+            for i in range(workload["batch"])]
+
+
+def prepare_workloads(spec):
+    serving = spec.get("serving")
+    if serving is None:
+        return
+    if spec.get("max_refresh_interval") is not None:
+        raise ValueError("Serving schedules every forward. Omit max_refresh_interval")
+    seen = set()
+    for w in spec["train"] + spec["heldout"]:
+        if "requests" in w:
+            # 仅用于日志、负载排序和分组，不用最大值补齐输入或预留 KV。
+            trace = requests(w)
+            if not w.get("trace_id") or not trace:
+                raise ValueError("A serving trace needs a trace_id and at least one request")
+            w.update(batch=len(trace), prefill_len=max(r.input_length for r in trace),
+                     decode_len=max(r.output_length for r in trace))
+        key = workload_key(w)
+        if key in seen:
+            raise ValueError(f"Repeated serving workload {key}")
+        seen.add(key)
+
+
+def prime(forward):
+    """两侧各执行一条最小请求。用真实 LRU 建立快照，容量不足时只留下实际驻留部分。"""
+    memory = MemoryManager(forward.hw)
+    now = 0
+    for side in (0, 1):
+        tl = forward.execute([Row("warmup", 0, 1, True)], [side]*9, memory, now, set())
+        memory.finish({"warmup"})
+        now = tl.end
+    return memory, now
+
+
+class ServingEnv(gym.Env):
+    max_refresh_interval = None
+
+    def __init__(self, evaluator=None, *, variant, workloads, environment, serving, normalizations,
+                 reward_normalizations, model_heads=True, evaluators=None, record_token_times=False,
+                 max_refresh_interval=None, checkpoint_episodes=False, resume_episode=None):
+        if not model_heads or variant not in ("C8", "C22") or max_refresh_interval is not None:
+            raise ValueError("Serving requires C8/C22 with model heads and one decision per forward")
+        self.variant, self.environment, self.workloads = variant, environment, workloads
+        self.serving, self.model_heads = serving, model_heads
+        self.record_token_times = record_token_times
+        self.normalizations, self.reward_normalizations = normalizations, reward_normalizations
+        self.checkpoint_episodes, self.resume_episode = checkpoint_episodes, resume_episode
+        self.forwards, self.initial = {}, {}
+        for name in dict.fromkeys(w["model_variant"] for w in workloads):
+            ev = evaluators[name] if evaluators is not None else make_evaluator(name, environment=environment)
+            f = self.forwards[name] = Forward(ev)
+            self.initial[name] = prime(f) if serving.get("warm", True) else (MemoryManager(f.hw), 0)
+        count = len(f.hw.npus) + len(f.hw.pims)
+        self.action_space = spaces.MultiBinary(len(OPERATORS))
+        self.observation_space = spaces.Box(0, np.inf, (count + 5 + 14*(variant == "C22"),), np.float32)
+
+    def _select(self):
+        self.start = max(self.now, self.scheduler.pending[0].arrival_ms*1000)
+        self.rows = self.scheduler.select(self.start)
+
+    def _observation(self):
+        # 只观测已完成的忙率和当前候选。模型编号只用于训练时选头。
+        rows = self.rows
+        state = self.busy.copy()
+        state.extend(np.log1p([sum(r.history for r in rows), sum(r.tokens for r in rows),
+                               sum(r.output for r in rows), len(rows)]))
+        if self.variant == "C22":
+            state.extend(self.memory.weights.residency(self.forward.shape.layer_num))
+        state.append(QWEN3.index(self.name))
+        return np.asarray(state, dtype=np.float32)
+
+    def reset(self, *, seed=None, options=None):
+        if self.resume_episode is not None:
+            state, self.resume_episode = self.resume_episode, None
+            obs, info = self.reset(seed=seed, options={"workload":state["workload"]})
+            self.np_random.bit_generator.state = state["rng"]
+            for action in state["actions"]:
+                obs, _, _, _, _ = self.step(action)
+            return obs, info
+        super().reset(seed=seed)
+        self.workload = (options["workload"] if options and "workload" in options
+                         else self.workloads[int(self.np_random.integers(len(self.workloads)))])
+        self.name = self.workload["model_variant"]
+        self.forward = self.forwards[self.name]
+        key = workload_key(self.workload)
+        self.reward_normalization_s = self.reward_normalizations[key]
+        trace = requests(self.workload)
+        self.inputs = {r.request_id:r.input_length for r in trace}
+        self.scheduler = RequestScheduler(trace, **{k:v for k,v in self.serving.items() if k != "warm"})
+        template, self.warmup_us = self.initial[self.name]
+        self.memory = template.fork()
+        self.memory.peak = self.memory.used.copy()
+        self.origin = self.now = self.scheduler.pending[0].arrival_ms*1000
+        self.busy = [0.] * (len(self.forward.hw.npus) + len(self.forward.hw.pims))
+        self.traffic, self.counts = Counter(), Counter()
+        self.episode_actions = []
+        self._select()
+        return self._observation(), {"warmup_us":self.warmup_us, "workload":key}
+
+    def sampling_state(self):
+        return dict(workload=self.workload, rng=self.np_random.bit_generator.state, actions=self.episode_actions)
+
+    @property
+    def elapsed_s(self):
+        return (self.now - self.origin)*1e-6
+
+    def decoding(self):
+        return {r.request_id for r in self.rows if r.history >= self.inputs[r.request_id]}
+
+    def step(self, action):
+        bits = [int(x) for x in action]
+        if self.checkpoint_episodes:
+            self.episode_actions.append(bits)
+        attempt = self.memory.fork()
+        try:
+            tl = self.forward.execute(self.rows, bits, attempt, self.start, self.decoding())
+        except CapacityError:
+            if len(self.rows) == 1:
+                raise
+            # 回滚整个尝试，缩批后重新取策略动作。没有提交的时间、KV 和传输均不计费。
+            self.rows.pop()
+            self.counts["admission_deferrals"] += 1
+            return self._observation(), 0., False, False, {"deferred":True}
+
+        self.memory = attempt
+        self.counts.update(attempt.stats)
+        self.counts["forwards"] += 1
+        self.traffic.update(tl.bytes)
+        self.busy = [tl.busy[d]/(tl.end - tl.start) for d in tl.compute]
+        # 时间仍用整条轨迹 PD 做归一化。其余负载字段与 Het-Infer 的候选行语义一致。
+        reward = -(tl.end-self.now)*1e-6 / self.reward_normalization_s
+        self.now = tl.end
+        self.memory.finish(self.scheduler.complete(self.rows, self.now))
+        done = not self.scheduler.pending
+        info = {}
+        if done:
+            self.rows = []
+            info = dict(workload=workload_key(self.workload), model_variant=self.name,
+                        batch=self.workload["batch"], prefill_len=self.workload["prefill_len"],
+                        decode_len=self.workload["decode_len"], latency_s=self.elapsed_s,
+                        speedup=self.reward_normalization_s/self.elapsed_s,
+                        weight_load_B=self.traffic["weight"], forwards=self.counts["forwards"],
+                        admission_deferrals=self.counts["admission_deferrals"])
+        else:
+            self._select()
+        return self._observation(), reward, done, False, info
+
+    def metrics(self):
+        results = self.scheduler.results
+        tpot = [r["tpot_us"] for r in results if r["tpot_us"] is not None]
+        return dict(ttft_s=mean(r["ttft_us"] for r in results)*1e-6,
+                    tpot_s=mean(tpot)*1e-6 if tpot else None,
+                    e2e_s=mean(r["e2e_us"] for r in results)*1e-6,
+                    output_tokens_per_s=sum(r["outputs"] for r in results)/self.elapsed_s,
+                    warmup_s=self.warmup_us*1e-6, weight_load_B=self.traffic["weight"],
+                    traffic_B=dict(self.traffic), cache_stats=dict(self.counts),
+                    peak_bytes_per_rank=self.memory.peak)
+
+
+def serving_baselines(evaluator, workload, serving):
+    key = workload_key(workload)
+    env = ServingEnv(variant="C8", workloads=[workload], environment=None, serving=serving,
+                     evaluators={workload["model_variant"]:evaluator},
+                     normalizations={key:1.}, reward_normalizations={key:1.})
+    result = {}
+    for name, fixed in (("all_npu", 0), ("all_pim", 1), ("prefill_npu_decode_pim", None)):
+        env.reset()
+        while env.scheduler.pending:
+            if fixed is None:
+                # PD 对混合候选先跑 Decode，再提交同批 Prefill，两次都计费。
+                dec = env.decoding()
+                if dec and len(dec) < len(env.rows):
+                    rest, env.rows = env.rows[len(dec):], env.rows[:len(dec)]
+                    _, _, _, _, info = env.step([1]*9)
+                    if not info.get("deferred"):
+                        env.rows, env.start = rest, env.now
+                    continue
+                side = int(bool(dec))
+            else:
+                side = fixed
+            env.step([side]*9)
+        result[name] = dict(latency_s=env.elapsed_s, **env.metrics())
+    pd_s = result["prefill_npu_decode_pim"]["latency_s"]
+    for row in result.values():
+        row.update(reward=-row["latency_s"]/pd_s, speedup=pd_s/row["latency_s"])
+    env.close()
+    return result
