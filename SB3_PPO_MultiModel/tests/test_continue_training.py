@@ -10,23 +10,23 @@ from dops_sb3 import train as trainer
 from dops_sb3.verify_run import verify_run
 
 
-@pytest.mark.parametrize("variant", ["B", "C", "D"])
+@pytest.mark.parametrize("variant", ["C8", "C22"])
 def test_completed_final_continues_optimizer_and_history(tmp_path, monkeypatch, variant):
     configs = tmp_path / "configs"
     configs.mkdir()
-    shutil.copy(trainer.ROOT / "configs/environment.json", configs)
+    shutil.copy(trainer.ROOT / "configs/system1_lut32.json", configs)
     config = json.loads((trainer.ROOT / "configs/ppo.json").read_text())
     config.update(n_steps=36, batch_size=6, n_epochs=1)
     trainer.write_json(configs / "ppo.json", config)
     monkeypatch.setattr(trainer, "ROOT", tmp_path)
     workloads = configs / "workloads.json"
-    settings = {"max_refresh_interval": 256, "heldout": [],
-                "train": [{"prefill_len": 64, "batch": 1, "decode_len": 1},
-                          {"prefill_len": 128, "batch": 4, "decode_len": 2}],
-                "training_timesteps": {variant: 72}, "periodic_evaluations": 2}
+    settings = {"serving": {"warm": True}, "heldout": [],
+                "train": [{"model_variant": "qwen3-4b", "prefill_len": 64, "batch": 1, "decode_len": 1},
+                          {"model_variant": "qwen3-8b", "prefill_len": 128, "batch": 4, "decode_len": 2}],
+                "training_timesteps": {"C": 72}, "periodic_evaluations": 2}
     trainer.write_json(workloads, settings)
     source = tmp_path / "source"
-    args = Namespace(variant=variant, seed=1, n_envs=2, out=source, slurm_resume=False,
+    args = Namespace(variant=variant, seed=1, n_envs=2, out=source, model_heads=True, reward_baseline="pd",
                      workloads=workloads, ent_coef=None, total_timesteps=None,
                      smoke=False, fixed_baselines=None, continue_from=None)
     trainer.train(args)
@@ -54,7 +54,7 @@ def test_completed_final_continues_optimizer_and_history(tmp_path, monkeypatch, 
         return native_learn(model, *positional, **kwargs)
 
     monkeypatch.setattr(PPO, "learn", inspect_continuation)
-    settings.update(training_timesteps={variant: 144}, periodic_evaluations=4)
+    settings.update(training_timesteps={"C": 144}, periodic_evaluations=4)
     trainer.write_json(workloads, settings)
     args.continue_from, args.out = source, tmp_path / "continued"
     trainer.train(args)

@@ -18,7 +18,7 @@ from .train import evaluate_policy, evaluate_workloads, placement_env, write_jso
 def verify_run(out, workers=1):
     summary = json.loads((out / "summary.json").read_text())
     experiment = json.loads((out / "experiment.json").read_text())
-    environment = experiment.get("environment", "configs/environment.json")
+    environment = experiment["environment"]
     if json.loads((ROOT / environment).read_text()) != json.loads((out / "environment_config.json").read_text()):
         raise ValueError("Saved environment differs from the current hardware or timing configuration")
     record_token_times = experiment.get("record_token_times", False)

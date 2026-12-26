@@ -1,5 +1,0 @@
-{
-  "S007": {"h":3,"gamma":0.15,"lambda":0.25,"plan_hint_max":3,"eta":1,"amort_alpha":1},
-  "R012": {"h":2,"gamma":0.05,"lambda":0.25,"plan_hint_max":3,"eta":1,"amort_alpha":1},
-  "R023": {"h":2,"gamma":0.8,"lambda":0.25,"plan_hint_max":3,"eta":1,"amort_alpha":1}
-}

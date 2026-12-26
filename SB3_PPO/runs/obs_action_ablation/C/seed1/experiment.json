@@ -1,7 +1,0 @@
-{
-  "variant": "C",
-  "seed": 1,
-  "episode_steps": 17,
-  "requested_requests": 10000.0,
-  "evaluation_requests": 100.0
-}

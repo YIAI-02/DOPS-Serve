@@ -1,16 +1,16 @@
 """Fast 论文配置、算子计时、TP4 状态及跨方法回放。"""
 import json
+from itertools import product
 
 import numpy as np
 import pytest
 
-from dops_sb3.bifocal_warm import batches
-from dops_sb3.bifocal_warm_search import ppo_plans
 from dops_sb3.env import PlacementEnv
 from dops_sb3.execution import (
     HARDWARE, QWEN3, ROOT, SharedPlacement, environment_path, full_replay, make_evaluator,
-    model_shapes, workload_key,
+    workload_key,
 )
+from dops_sb3.serving.env import ServingEnv, prepare_workloads, serving_baselines
 from dops_sb3.timing.placement_evaluator import RequestShape
 
 
@@ -34,7 +34,7 @@ def test_rank_resources_and_switch(system):
         assert sum(p.tflops for p in pims) == pytest.approx(2.4576)
         assert all(p.freq_ghz == .3 for p in pims)
         npu_bw, pim_bw = 204, 153.6
-        capacity = 1_800_000_000 if name == "system1" else 8 * 2**30
+        capacity = 8 * 2**30
     else:
         assert ev.compiler.npus == tuple(f"PyTorchSim_NPU{i}" for i in range(4))
         assert cost.dtype == "bf16"
@@ -67,7 +67,7 @@ def test_rank_resources_and_switch(system):
     ("qwen3-14b", 40, 5120, 17408, 40),
 ])
 def test_qwen3_graph_and_storage(variant, layers, hidden, ffn, heads):
-    ev = make_evaluator(variant, environment=HARDWARE["system2"])
+    ev = make_evaluator(variant, environment=HARDWARE["system2_lut32"])
     s = ev.shape
     assert (s.layer_num, s.dim, s.ffn_dim, s.n_heads, s.n_kv_heads, s.head_dim) == (layers, hidden, ffn, heads, 8, 128)
     assert set(ev.kv_bytes_per_token.values()) == {layers * 1024}
@@ -105,7 +105,7 @@ def test_roofline_utilization_and_launch(system, phase, q, past):
             ("system1_lut32", "pim"): (.5, .9),
             ("system2_lut32", "npu"): (.8, .7),
             ("system2_lut32", "pim"): (.95, .9),
-        }.get((name, dev.type), (.9, .9))
+        }[name, dev.type]
         stage = cost.weighted_compute_stage(node, dev, sched.label, 4, q + past, phase, resident_weight_fmt="ND")
         assert stage.b1_s == pytest.approx(data / (dev.mem_bw_GBs * 2**30 * bandwidth))
         assert stage.b2_s == pytest.approx(flops / (dev.tflops * 1e12 * compute))
@@ -119,13 +119,9 @@ def test_roofline_utilization_and_launch(system, phase, q, past):
             f = cost.estimate_flops(op, 4, q + past, phase)
             rd, wr = cost.estimate_activation_bytes(op, 4, q + past, phase)
             t_compute = f / (dev.tflops * 1e12 * uc)
-            if name.endswith(("_vector32", "_lut32")) and phase == "decode" and op.name.upper() in ("LN", "SOFTMAX", "SWIGLU"):
+            if phase == "decode" and op.name.upper() in ("LN", "SOFTMAX", "SWIGLU"):
                 # 4B、BS4、KV129，按每个实际 TP4 分片计时，单位为微秒。
                 expected = {
-                    ("system1_vector32", "npu"): (5.826461, 7.179786, 5.905533),
-                    ("system1_vector32", "pim"): (21.111493, 41.073957, 23.114588),
-                    ("system2_vector32", "npu"): (2.382910, 3.273200, 2.411123),
-                    ("system2_vector32", "pim"): (0.640051, 0.328868, 0.713041),
                     ("system1_lut32", "npu"): (5.826461, 7.179786, 5.905533),
                     ("system1_lut32", "pim"): (20.69666667, 41.073957, 22.01333333),
                     ("system2_lut32", "npu"): (2171 / 940, 2319 / 940, 2078 / 940),
@@ -162,54 +158,40 @@ def test_tp4_observation_and_reward(hardware, extra, variant, width):
     assert info["latency_s"] == pytest.approx(full_replay(ev, [[0]*9, [1]*9], 8, 1, 1).now)
 
 
-@pytest.mark.parametrize("size,h,gamma,alpha", [
-    ("4b", 4, 1.0, 0), ("8b", 6, .1, .35), ("14b", 5, .575, .45),
-])
-def test_system2_fixed_prefill_and_decode_ranks(tmp_path, size, h, gamma, alpha):
-    from dops_sb3.bifocal_resident import propose
-
-    for hw in ("system2", "system2_lut32"):
-        params = json.loads((ROOT / f"configs/fast_bifocal/{hw}_{size}.json").read_text())["Bifocal"]
-        assert params == {"fixed_prefill": True, "rank_first_decode": True, "h": h, "gamma": gamma,
-                          "lambda": 0, "plan_hint_max": 1, "eta": 0, "amort_alpha": alpha}
-    cfg = json.loads((ROOT / HARDWARE["system2_lut32"]).read_text())
-    cfg["model_variant"] = f"qwen3-{size}"
-    path = tmp_path / "env.json"
-    path.write_text(json.dumps(cfg))
-    ev = make_evaluator(environment=path)
-    plans, info = propose((1, 128, 1), params, path)
-    assert plans[0] == SharedPlacement(ev).plan([0] * 9)
-    assert info["score_calls"]["lookahead"] > 0
-    mapping = plans[1]["device_by_node"]
-    for nid, (_, shard) in SharedPlacement(ev).rules.items():
-        node = ev.compiler.dag.nodes[nid]
-        if "head_shard" in node.attrs or "ffn_shard" in node.attrs:
-            assert mapping[nid] in (f"PyTorchSim_NPU{shard}", f"PIM{shard}")
+def test_fast_grid():
+    spec = json.loads((ROOT / "configs/fast_qwen3_432.json").read_text())
+    prepare_workloads(spec)
+    lengths = (64, 256, 512, 1024, 2048, 4096)
+    cases = {(w["model_variant"], w["batch"], w["prefill_len"], w["decode_len"])
+             for w in spec["train"]}
+    assert cases == set(product(QWEN3, (1, 4, 8, 16), lengths, lengths))
+    assert spec["heldout"] == []
+    assert spec["serving"] == dict(warm=True, batch=16, budget=512, chunk=128)
+    assert set(HARDWARE) == {"system1_lut32", "system2_lut32"}
+    assert environment_path(None, QWEN3[0]) == HARDWARE["system1_lut32"]
+    with pytest.raises(ValueError, match="qwen3"):
+        environment_path("system2_lut32", "14b")
 
 
 def test_ppo_and_pd_replay_same_schedule(system):
-    name, _ = system
-    case = (1, 8, 1, 1)
-    pd = list(batches("PD", *case, environment=HARDWARE[name]))
-    ppo = list(batches("PPO", *case, environment=HARDWARE[name], params={"actions": [0]*9 + [1]*9}))
-    for a, b in zip(pd, ppo, strict=True):
-        assert a["phases_ms"] == b["phases_ms"] and a["loads_B"] == b["loads_B"]
-    assert (ppo[1]["decode_weight_B"] > 0) == (name == "system1")
+    name, ev = system
+    w = dict(model_variant=QWEN3[0], batch=1, prefill_len=8, decode_len=2)
+    key = workload_key(w)
+    options = {"warm": True}
+    pd = serving_baselines(ev, w, options)["prefill_npu_decode_pim"]
+    env = ServingEnv(variant="C8", environment=HARDWARE[name], workloads=[w], serving=options,
+                     evaluators={QWEN3[0]: ev}, normalizations={key: 1.},
+                     reward_normalizations={key: pd["latency_s"]})
+    env.reset()
+    env.step([0] * 9)
+    _, _, done, _, info = env.step([1] * 9)
+    assert done and info["speedup"] == pytest.approx(1.)
+    assert env.metrics() == {k: v for k, v in pd.items() if k not in ("reward", "latency_s", "speedup")}
+    env.close()
 
 
-def test_reject_mismatched_runs(tmp_path):
-    assert environment_path(None, "14b") == "configs/environment.json"
-    with pytest.raises(ValueError, match="qwen3"):
-        environment_path("system2", "14b")
-    cfg = json.loads((ROOT / HARDWARE["system1"]).read_text())
-    (tmp_path / "environment_config.json").write_text(json.dumps(cfg))
-    (tmp_path / "model_shapes.json").write_text(json.dumps(model_shapes([cfg])))
-    with pytest.raises(ValueError, match="identical hardware"):
-        ppo_plans(tmp_path, json.loads((ROOT / HARDWARE["system2"]).read_text()), [(4,128,16)])
-
-
-def test_decode_vector_groups_and_final_norm():
-    ev = make_evaluator("qwen3-4b", environment=HARDWARE["system1_vector32"])
+def test_decode_lut_groups_and_final_norm():
+    ev = make_evaluator("qwen3-4b", environment=HARDWARE["system1_lut32"])
     scheduler = ev.initial.clone().scheduler
     cost = scheduler.cost
     npu = scheduler.cluster.devices[ev.compiler.devices[0]]
@@ -221,7 +203,8 @@ def test_decode_vector_groups_and_final_norm():
     cost.configure_requests("decode", [RequestShape(str(i), 1, 128 if i < 4 else 2048) for i in range(8)])
     sm = ev.compiler.dag.nodes["L1_Softmax_s0"]
     t = cost.node_device_cost(sm, npu, scheduler.label, 8, 2049, "decode")
-    assert t * 1e6 == pytest.approx(1 + 7.179786 + 1 + 8.874190)
+    lower, upper = 7.066825539, 14.295400157
+    assert t * 1e6 == pytest.approx(2 + 2 * lower + (upper - lower) * (128 + 2048) / 8191)
 
 
 def test_decode_lut_cycles_interpolation_and_mixed_lengths():

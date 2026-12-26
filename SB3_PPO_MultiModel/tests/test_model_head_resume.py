@@ -9,25 +9,25 @@ import torch
 from stable_baselines3 import PPO
 
 from dops_sb3 import train as trainer
-from dops_sb3.execution import MODEL_VARIANTS
+from dops_sb3.execution import QWEN3
 from dops_sb3.slurm_resume import RequeueAtDeadline
 from dops_sb3.verify_run import verify_run
 
 
 @pytest.mark.parametrize("n_envs", [2, 64] if os.environ.get("DOPS_HPC_PREFLIGHT") else [2])
-@pytest.mark.parametrize("variant", ["B", "C"])
+@pytest.mark.parametrize("variant", ["C8", "C22"])
 def test_model_head_resume_matches_uninterrupted(tmp_path, monkeypatch, variant, n_envs):
     configs = tmp_path / "configs"
     configs.mkdir()
-    shutil.copy2(trainer.ROOT / "configs/environment.json", configs)
+    shutil.copy2(trainer.ROOT / "configs/system1_lut32.json", configs)
     config = json.loads((trainer.ROOT / "configs/ppo.json").read_text())
     config.update(n_steps=36 * n_envs, batch_size=6, n_epochs=1)
     trainer.write_json(configs / "ppo.json", config)
-    workloads = [{"model_variant": model, "prefill_len": 64, "batch": 1, "decode_len": 4}
-                 for model in MODEL_VARIANTS]
+    workloads = [{"model_variant": model, "prefill_len": 64, "batch": 1, "decode_len": 5}
+                 for model in QWEN3]
     trainer.write_json(configs / "workloads.json", {
-        "train": workloads, "heldout": [], "max_refresh_interval": 1,
-        "training_timesteps": {variant: 72 * n_envs}, "periodic_evaluations": 2,
+        "train": workloads, "heldout": [], "serving": {"warm": True},
+        "training_timesteps": {"C": 72 * n_envs}, "periodic_evaluations": 2,
     })
     monkeypatch.setattr(trainer, "ROOT", tmp_path)
     monkeypatch.setenv("SLURM_JOB_END_TIME", "9999999999")

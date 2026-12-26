@@ -13,12 +13,12 @@ from dops_sb3.verify_run import verify_run
 def test_interrupted_checkpoint_resumes_completed_updates_in_new_directory(tmp_path, monkeypatch):
     configs = tmp_path / "configs"
     configs.mkdir()
-    shutil.copy2(trainer.ROOT / "configs/environment.json", configs)
+    shutil.copy2(trainer.ROOT / "configs/system1_lut32.json", configs)
     ppo = json.loads((trainer.ROOT / "configs/ppo.json").read_text())
     ppo.update(n_steps=36, batch_size=6, n_epochs=1)
     trainer.write_json(configs / "ppo.json", ppo)
-    workloads = [{"model_variant": name, "prefill_len": 64, "batch": 1, "decode_len": 16}
-                 for name in ("1.8b", "7b", "14b")]
+    workloads = [{"model_variant": name, "prefill_len": 64, "batch": 1, "decode_len": 1}
+                 for name in trainer.QWEN3]
     trainer.write_json(configs / "workloads.json", {
         "train": workloads, "heldout": [], "max_refresh_interval": 256,
         "training_timesteps": {"C": 108}, "periodic_evaluations": 3,

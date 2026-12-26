@@ -20,8 +20,9 @@ COLUMNS = OPS + TAIL
 
 
 def traces(out):
-    spec = json.loads((ROOT / "configs/fast_qwen3.json").read_text())["serving"]
-    assert spec.pop("warm")
+    spec = json.loads((ROOT / "configs/fast_qwen3_432.json").read_text())["serving"]
+    if not spec.pop("warm"):
+        raise ValueError("Bifocal requires warm serving")
     shapes, steps, cases = {}, [], []
     for b, p, d in product((1, 4, 8, 16), LENGTHS, LENGTHS):
         queue = RequestScheduler([Request(str(i), 0, p, d) for i in range(b)], **spec)

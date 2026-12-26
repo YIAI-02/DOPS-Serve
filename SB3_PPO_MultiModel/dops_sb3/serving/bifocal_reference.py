@@ -2,12 +2,26 @@
 import ctypes as ct
 import io
 import random
+import sys
 
 import numpy as np
 
-from ..bifocal_search import BifocalScheduler, bifocal_evaluator
+from ..execution import ROOT, make_evaluator
 from .bifocal_inputs import hardware_file
 from .bifocal import RANDOMS, dataset, simulate
+
+sys.path.insert(0, str(ROOT / "backend/src"))
+import config
+from scheduler import BifocalScheduler
+from scheduler import scheduler_bifocal, scheduler_common
+
+KNOBS = {
+    "h": "SCHED_JOINT_LK_H",
+    "gamma": "SCHED_JOINT_LK_GAMMA",
+    "lambda": "SCHED_JOINT_LK_CONSIST_LAMBDA",
+    "plan_hint_max": "SCHED_JOINT_LK_PLAN_HINT_MAX",
+    "eta": "SCHED_WEIGHT_BIAS_ETA",
+}
 
 
 class Original(BifocalScheduler):
@@ -69,10 +83,28 @@ class Original(BifocalScheduler):
                     current_weight=self._weight_service_profile_no_contention(node,dev)["total_s"])
 
 
+def bifocal_evaluator(params, batch, prompt_length, reservation, environment, model_variant):
+    # 后端通过 from-import 读取常量；同一 worker 的每次试验都更新实际使用的模块。
+    for module in (config, scheduler_common, scheduler_bifocal):
+        module.SCHED_JOINT_LK_ENABLE = True
+        for name, field in KNOBS.items():
+            setattr(module, field, params[name])
+    workload = dict(batch=batch, prefill_len=prompt_length, decode_len=reservation)
+    evaluator = make_evaluator(model_variant, environment=environment, workload=workload)
+    base = evaluator.initial.scheduler
+    scheduler = Original(base.cluster, base.cost, base.label, batch=batch,
+                         seq_len=prompt_length, buffer=base.buffer, rand_seed=0)
+    scheduler.reset_state()
+    scheduler.rank_first_decode = params.get("rank_first_decode", False)
+    scheduler.set_storage_format_map(dict(base.storage_fmt_map))
+    evaluator.initial.scheduler = scheduler
+    return evaluator
+
+
 def original(directory, case, params, *, engine="native", record=None, indices=None):
     """默认全程走 Python 原版打分。仅抽查时才用批量核推进未指定的步骤。"""
     s,m,b,p,d = case
-    ev = bifocal_evaluator(params,0,b,p,d,hardware_file(directory,s),"qwen3-"+m,scheduler_class=Original)
+    ev = bifocal_evaluator(params, b, p, d, hardware_file(directory, s), "qwen3-" + m)
     sc = ev.initial.scheduler
     sc.trials = 0
 

@@ -20,13 +20,14 @@ def requests(workload):
 
 
 def prepare_workloads(spec):
-    serving = spec.get("serving")
-    if serving is None:
-        return
+    if spec.get("serving") is None:
+        raise ValueError("Fast workloads require a serving configuration")
     if spec.get("max_refresh_interval") is not None:
         raise ValueError("Serving schedules every forward. Omit max_refresh_interval")
     seen = set()
     for w in spec["train"] + spec["heldout"]:
+        if w.get("model_variant") not in QWEN3:
+            raise ValueError(f"Expected a Qwen3 model from {QWEN3}")
         if "requests" in w:
             # 仅用于日志、负载排序和分组，不用最大值补齐输入或预留 KV。
             trace = requests(w)
@@ -107,6 +108,7 @@ class ServingEnv(gym.Env):
         self.inputs = {r.request_id:r.input_length for r in trace}
         self.scheduler = RequestScheduler(trace, **{k:v for k,v in self.serving.items() if k != "warm"})
         template, self.warmup_us = self.initial[self.name]
+        # 不能只 reset_state：设备/链路时钟、权重缓存和 KV 都必须回到未执行过的状态。
         self.memory = template.fork()
         self.memory.peak = self.memory.used.copy()
         self.origin = self.now = self.scheduler.pending[0].arrival_ms*1000
@@ -130,6 +132,7 @@ class ServingEnv(gym.Env):
         bits = [int(x) for x in action]
         if self.checkpoint_episodes:
             self.episode_actions.append(bits)
+        # 仅在一个完整 forward 开始时应用自回归边界；每个 RL step 不加 barrier。
         attempt = self.memory.fork()
         try:
             tl = self.forward.execute(self.rows, bits, attempt, self.start, self.decoding())

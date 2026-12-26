@@ -7,7 +7,7 @@ from torch import nn
 from stable_baselines3.common.policies import ActorCriticPolicy
 from stable_baselines3.common.torch_layers import BaseFeaturesExtractor
 
-from .execution import MODEL_VARIANTS
+from .execution import QWEN3
 
 
 class StateFeatures(BaseFeaturesExtractor):
@@ -29,10 +29,10 @@ class ModelHeadPolicy(ActorCriticPolicy):
         self._build_mlp_extractor()
         self.action_heads = nn.ModuleList([
             self.action_dist.proba_distribution_net(latent_dim=self.mlp_extractor.latent_dim_pi)
-            for _ in MODEL_VARIANTS
+            for _ in QWEN3
         ])
         self.value_heads = nn.ModuleList([
-            nn.Linear(self.mlp_extractor.latent_dim_vf, 1) for _ in MODEL_VARIANTS
+            nn.Linear(self.mlp_extractor.latent_dim_vf, 1) for _ in QWEN3
         ])
         if self.ortho_init:
             self.mlp_extractor.apply(partial(self.init_weights, gain=np.sqrt(2)))

@@ -4,8 +4,8 @@ import pytest
 import torch
 from gymnasium import spaces
 
-from dops_sb3.env import PlacementEnv
-from dops_sb3.execution import MODEL_VARIANTS, workload_key
+from dops_sb3.execution import HARDWARE, QWEN3, make_evaluator, workload_key
+from dops_sb3.serving.env import ServingEnv
 from dops_sb3.model_head_policy import ModelHeadPolicy
 
 
@@ -74,34 +74,31 @@ def test_sample_gradients_only_reach_selected_heads(action_space):
 @pytest.fixture(scope="module")
 def context():
     workloads = [{"model_variant": model, "prefill_len": 64, "batch": 1, "decode_len": 4}
-                 for model in MODEL_VARIANTS]
+                 for model in QWEN3]
     normalizations = {workload_key(w): 10.0 for w in workloads}
     rewards = {workload_key(w): 4.0 for w in workloads}
-    env = PlacementEnv(variant="C", workloads=workloads, normalizations=normalizations)
-    return workloads, env.evaluators, normalizations, rewards
+    evaluators = {name: make_evaluator(name, environment=HARDWARE["system2_lut32"]) for name in QWEN3}
+    return workloads, evaluators, normalizations, rewards
 
 
-@pytest.mark.parametrize("variant,dimension", [("A", 19), ("B", 27), ("C", 10), ("D", 19)])
-def test_model_ids_and_pd_timeline_do_not_change_speedup(context, variant, dimension):
+@pytest.mark.parametrize("variant,dimension", [("C8", 13), ("C22", 27)])
+def test_model_ids_and_pd_normalization(context, variant, dimension):
     workloads, evaluators, normalizations, rewards = context
-    env = PlacementEnv(variant=variant, workloads=workloads, evaluators=evaluators,
-                       normalizations=normalizations, reward_normalizations=rewards,
-                       model_heads=True)
+    options = dict(variant=variant, serving={}, environment=HARDWARE["system2_lut32"],
+                   evaluators=evaluators, normalizations=normalizations, reward_normalizations=rewards)
+    env = ServingEnv(workloads=workloads, **options)
     for model_id in (2, 0, 1):
         obs, _ = env.reset(options={"workload": workloads[model_id]})
         assert obs.shape == (dimension,) and obs[-1] == model_id
         assert env.observation_space.contains(obs)
-        if variant in "AC":
-            for device, seconds in zip(env.evaluator.compiler.devices, (2.0, 3.0, 6.0)):
-                env.snapshot.scheduler.avail[device] = seconds
-            np.testing.assert_array_equal(env._observation()[:3], [0.5, 0.75, 1.5])
-        env.snapshot.now = 6.0
-        env.steps = env.episode_steps
-        _, reward, done, _, info = env._finish_step(6.0)
-        assert done and reward == -1.5
-        assert info["speedup"] == pytest.approx(10 / 6)
+        total = 0
+        while env.scheduler.pending:
+            _, reward, _, _, info = env.step([0] * 9)
+            total += reward
+        assert total == pytest.approx(-info["latency_s"] / 4)
+        assert info["speedup"] == pytest.approx(4 / info["latency_s"])
     # 单模型评估也使用固定的全局编号，14B 不能因为排在子集首位而选到 1.8B 头。
-    subset = PlacementEnv(variant=variant, workloads=workloads[2:], evaluators=evaluators,
-                          normalizations=normalizations, reward_normalizations=rewards,
-                          model_heads=True)
+    subset = ServingEnv(workloads=workloads[2:], **options)
     assert subset.reset()[0][-1] == 2
+    env.close()
+    subset.close()

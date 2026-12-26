@@ -247,6 +247,12 @@ def train(args):
         if previous_assignment != reward_assignment:
             raise ValueError("Cannot change reward assignment while continuing or resuming; start a new run")
     workload_config = json.loads(args.workloads.read_text()) if args.workloads is not None else None
+    if args.workloads is None and args.variant in ACTIVITY_VARIANTS:
+        workload_config = json.loads((ROOT / "configs/fast_qwen3_432.json").read_text())
+        if args.smoke:
+            workload_config["train"] = [
+                dict(model_variant=name, batch=4, prefill_len=128, decode_len=16) for name in QWEN3
+            ]
     serving = workload_config.get("serving") if workload_config else None
     if serving is not None:
         prepare_workloads(workload_config)
@@ -581,9 +587,9 @@ def main():
     parser.add_argument("--n-envs", type=int, default=1, help="Parallel CPU sampling environments sharing one PPO model")
     parser.add_argument("--ent-coef", type=float, help="Override the configured entropy coefficient")
     parser.add_argument("--total-timesteps", type=int, help="Override formal training budget")
-    parser.add_argument("--hardware", choices=HARDWARE, help="Fast TP4 hardware (default system1)")
+    parser.add_argument("--hardware", choices=HARDWARE, help="Fast TP4 hardware (default system1_lut32)")
     parser.add_argument("--workloads", type=Path,
-                        help="Default: fast_qwen3.json for C8/C22, fast_qwen4b.json otherwise")
+                        help="C8/C22 default: fast_qwen3_432.json, or three short traces with --smoke")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
     parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
                         help="Reward denominator. Serving observations do not use a time reference.")
@@ -602,9 +608,8 @@ def main():
     continuation.add_argument("--recover-checkpoint", type=Path,
                               help="Recover completed PPO updates in a new directory; reinitialize sampling")
     args = parser.parse_args()
-    if args.workloads is None:
-        name = "fast_qwen3.json" if args.variant in ACTIVITY_VARIANTS else "fast_qwen4b.json"
-        args.workloads = ROOT / "configs" / name
+    if args.workloads is None and args.variant not in ACTIVITY_VARIANTS:
+        parser.error("Choose --variant C8 or C22 for Fast serving, or provide explicit --workloads")
     train(args)
 
 

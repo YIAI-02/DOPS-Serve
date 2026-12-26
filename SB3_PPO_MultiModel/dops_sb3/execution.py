@@ -13,19 +13,15 @@ REFRESH_TOKENS = 4
 MODEL_FIELDS = ("layer_num", "hidden_dim", "intermediate_dim", "q_head_num", "kv_head_num")
 MODEL_VARIANTS = ("1.8b", "7b", "14b")
 QWEN3 = ("qwen3-4b", "qwen3-8b", "qwen3-14b")
-HARDWARE = {name: f"configs/{name}.json" for name in (
-    "system1", "system2", "system1_vector32", "system2_vector32", "system1_lut32", "system2_lut32",
-)}
-DEFAULT_ENV = HARDWARE["system1"]
+HARDWARE = {name: f"configs/{name}.json" for name in ("system1_lut32", "system2_lut32")}
+DEFAULT_ENV = HARDWARE["system1_lut32"]
 
 
 def environment_path(hardware=None, model_variant=None):
-    if hardware is not None:
-        if model_variant is not None and model_variant not in QWEN3:
-            raise ValueError("Use qwen3-4b, qwen3-8b or qwen3-14b for System 1/2")
-        return HARDWARE[hardware]
     # 旧三模型只能沿用原 TP2 配置，1.8B 仅有两个 KV 头。
-    return DEFAULT_ENV if model_variant in QWEN3 else "configs/environment.json"
+    if model_variant is not None and model_variant not in QWEN3:
+        raise ValueError("Use qwen3-4b, qwen3-8b or qwen3-14b for System 1/2")
+    return DEFAULT_ENV if hardware is None else HARDWARE[hardware]
 
 
 def refresh_stride(decode_length, max_refresh_interval=None):
