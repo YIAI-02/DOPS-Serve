@@ -104,7 +104,7 @@ total = launch_us + max(body, local_memory_us)
 
 System 2 的 512 MAC 正式训练使用 [system2_lut32.json](configs/system2_lut32.json) 和 [fast_qwen3_432.json](configs/fast_qwen3_432.json)。两组设备均为 TP4，NPU 每片 240 GB/s、16 GiB，PIM 每片 512 GB/s、8 GiB。每个 PIM 的矩阵峰值为 0.9048064 TFLOP/s。部署回放时将互连设为 128 GB/s、1 µs。
 
-正式工况按 [原 432 组训练配置](configs/multimodel432.json) 的顺序逐行对应，三个模型换成 Qwen3-4B、8B、14B。每个模型均覆盖 BS 1、4、8、16，输入和输出长度各取 64、256、512、1024、2048、4096。全部 432 组用于训练和周期评估，无单独留出。连续批处理按 forward 决策，不使用旧版 256 的动作刷新上限。热启动时双侧预热权重，KV 初始为空。PPO 按每次 forward 决策，PD 奖励使用连续批处理执行器重新生成的基线。下列命令在本目录、已激活项目环境时运行。
+正式工况按 [原 432 组训练配置](configs/multimodel432.json) 的顺序逐行对应，三个模型换成 Qwen3-4B、8B、14B。每个模型均覆盖 BS 1、4、8、16，输入和输出长度各取 64、256、512、1024、2048、4096。全部 432 组用于训练和周期评估，无单独留出。连续批处理按 forward 决策，不使用旧版 256 的动作刷新上限。热启动时双侧预热权重，KV 初始为空。PPO 按每次 forward 决策，PD 奖励使用连续批处理执行器重新生成的基线。正式 C8 训练固定使用 64 个并行环境，每个环境每轮采样 36 步，共 2304 步。下列命令在本目录、已激活项目环境时运行。
 
 ```bash
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONHASHSEED=0
@@ -113,11 +113,11 @@ hw=system2_lut32
 spec=configs/fast_qwen3_432.json
 out="runs/s2_atlas512_c8_seed0_$(date +%Y%m%d_%H%M%S)"
 mkdir "$out"
-python -m dops_sb3.fixed_baselines "$spec" "$out/fixed.json" --workers 24 --hardware "$hw" &&
+python -m dops_sb3.fixed_baselines "$spec" "$out/fixed.json" --workers 64 --hardware "$hw" &&
 python -m dops_sb3.train --hardware "$hw" --workloads "$spec" --fixed-baselines "$out/fixed.json" \
-  --variant C8 --hidden-size 64 --seed 0 --n-envs 24 --model-heads --reward-baseline pd \
+  --variant C8 --hidden-size 64 --seed 0 --n-envs 64 --model-heads --reward-baseline pd \
   --ent-coef 0 --total-timesteps 1002240 --final-only --out "$out/ppo" &&
-python -m dops_sb3.verify_run "$out/ppo" --workers 24 &&
+python -m dops_sb3.verify_run "$out/ppo" --workers 64 &&
 python -m dops_sb3.serving.export_hetinfer "$out/ppo"
 ```
 
