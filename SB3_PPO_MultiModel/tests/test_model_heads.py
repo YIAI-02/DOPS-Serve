@@ -81,7 +81,7 @@ def context():
     return workloads, evaluators, normalizations, rewards
 
 
-@pytest.mark.parametrize("variant,dimension", [("C8", 13), ("C22", 27)])
+@pytest.mark.parametrize("variant,dimension", [("C8", 9), ("C10", 11), ("C22", 23)])
 def test_model_ids_and_pd_normalization(context, variant, dimension):
     workloads, evaluators, normalizations, rewards = context
     options = dict(variant=variant, serving={}, environment=HARDWARE["system2_lut32"],

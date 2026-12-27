@@ -15,7 +15,7 @@ from dops_sb3.verify_run import verify_run
 
 
 @pytest.mark.parametrize("n_envs", [2, 64] if os.environ.get("DOPS_HPC_PREFLIGHT") else [2])
-@pytest.mark.parametrize("variant", ["C8", "C22"])
+@pytest.mark.parametrize("variant", ["C8", "C10", "C22"])
 def test_model_head_resume_matches_uninterrupted(tmp_path, monkeypatch, variant, n_envs):
     configs = tmp_path / "configs"
     configs.mkdir()

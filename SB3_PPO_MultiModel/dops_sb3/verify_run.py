@@ -11,7 +11,7 @@ from stable_baselines3 import PPO
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from .env import PlacementEnv
-from .serving.env import ServingEnv
+from .serving.env import STATE_FIELDS, ServingEnv
 from .execution import ROOT, model_shapes
 from .train import evaluate_policy, evaluate_workloads, placement_env, write_json
 
@@ -21,6 +21,9 @@ def verify_run(out, workers=1):
     experiment = json.loads((out / "experiment.json").read_text())
     if "serving" in experiment and experiment.get("decision_unit") != ServingEnv.decision_unit:
         raise ValueError("Use the original per-forward environment to verify this run")
+    if "serving" in experiment:
+        assert experiment["timeline_baseline"] == "pd"
+        assert experiment["state_fields"] == list(STATE_FIELDS[experiment["variant"]])
     environment = experiment["environment"]
     if json.loads((ROOT / environment).read_text()) != json.loads((out / "environment_config.json").read_text()):
         raise ValueError("Saved environment differs from the current hardware or timing configuration")

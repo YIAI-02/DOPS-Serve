@@ -20,11 +20,11 @@ from stable_baselines3.common.logger import configure
 from stable_baselines3.common.monitor import Monitor, ResultsWriter
 from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
-from .env import ACTIVITY_VARIANTS, SEGMENT_VARIANTS, PlacementEnv
+from .env import SEGMENT_VARIANTS, PlacementEnv
 from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
                         HARDWARE, QWEN3, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 from .model_head_policy import ModelHeadPolicy
-from .serving.env import ServingEnv, decode_interval, prepare_workloads, serving_baselines
+from .serving.env import STATE_FIELDS, ServingEnv, decode_interval, prepare_workloads, serving_baselines
 
 
 def placement_env(*args, serving=None, **kwargs):
@@ -249,7 +249,7 @@ def train(args):
         if previous_assignment != reward_assignment:
             raise ValueError("Cannot change reward assignment while continuing or resuming; start a new run")
     workload_config = json.loads(args.workloads.read_text()) if args.workloads is not None else None
-    if args.workloads is None and args.variant in ACTIVITY_VARIANTS:
+    if args.workloads is None and args.variant in STATE_FIELDS:
         workload_config = json.loads((ROOT / "configs/fast_qwen3_432.json").read_text())
         if args.smoke:
             workload_config["train"] = [
@@ -258,12 +258,14 @@ def train(args):
     serving = workload_config.get("serving") if workload_config else None
     if serving is not None:
         prepare_workloads(workload_config)
-        if args.variant not in ACTIVITY_VARIANTS or not model_heads:
-            raise ValueError("Use --variant C8 or C22 --model-heads --reward-baseline pd with serving workloads")
+        if args.variant not in STATE_FIELDS or not model_heads:
+            raise ValueError("Use --variant C8, C10 or C22 --model-heads --reward-baseline pd with serving workloads")
     if previous_path is not None and serving is not None and previous_experiment.get("decision_unit") != ServingEnv.decision_unit:
         raise ValueError("Cannot resume per-forward training with segment decisions")
-    if previous_path is not None and serving is not None and previous_experiment.get("timeline_baseline"):
-        raise ValueError("Old serving checkpoints include the full-trace PD time feature. Start a new run.")
+    if serving is None and args.variant == "C10":
+        raise ValueError("C10 requires serving workloads")
+    if previous_path is not None and serving is not None and previous_experiment.get("state_fields") != list(STATE_FIELDS[args.variant]):
+        raise ValueError("Cannot resume a model using a different observation layout")
     if previous_path is not None and previous_experiment.get("serving") != serving:
         raise ValueError("Cannot change serving, warmup or scheduler settings when resuming")
     variant_name = workload_config["train"][0].get("model_variant") if workload_config else None
@@ -304,7 +306,7 @@ def train(args):
             raise ValueError("Cannot resume this run with a different workload configuration")
         write_json(out / "workloads.json", workload_config)
     if known_decode:
-        budget_variant = "C" if args.variant in ACTIVITY_VARIANTS else args.variant
+        budget_variant = "C" if args.variant in STATE_FIELDS else args.variant
         total_steps = workload_config["training_timesteps"][budget_variant]
         period = total_steps // workload_config["periodic_evaluations"]
     else:
@@ -358,7 +360,7 @@ def train(args):
         **{name: version(name) for name in ("stable-baselines3", "gymnasium", "torch", "numpy", "tensorboard")},
     })
     write_json(out / "environment_config.json", environment_config)
-    timeline_baseline = None if serving is not None else ("pd" if model_heads else "all_npu")
+    timeline_baseline = "pd" if model_heads else "all_npu"
     experiment = {
         "environment": environment,
         "variant": args.variant, "seed": args.seed,
@@ -371,7 +373,8 @@ def train(args):
         experiment["model_id_order"] = list(QWEN3 if variant_name in QWEN3 else MODEL_VARIANTS)
     if serving is not None:
         experiment.update(episode_unit="arrival trace", serving=serving, requested_timesteps=config["total_timesteps"],
-                          evaluation_interval_steps=config["eval_freq"], decision_unit=ServingEnv.decision_unit)
+                          evaluation_interval_steps=config["eval_freq"], decision_unit=ServingEnv.decision_unit,
+                          state_fields=STATE_FIELDS[args.variant])
     elif known_decode:
         choices_per_segment = 1 if args.variant in SEGMENT_VARIANTS else len(OPERATORS)
         experiment.update(requested_timesteps=config["total_timesteps"], evaluation_interval_steps=config["eval_freq"],
@@ -428,7 +431,7 @@ def train(args):
                               "warm serving trace" if serving.get("warm", True) else "cold serving trace"),
                    "reward_baseline": reward_baseline, "reward_C_by_workload_s": reward_normalization,
                    "timeline_baseline": timeline_baseline,
-                   "timeline_C_by_workload_s": None if serving is not None else (reward_normalization if model_heads else normalization)})
+                   "timeline_C_by_workload_s": reward_normalization if model_heads else normalization})
     else:
         if reward_baseline != "all_npu":
             raise ValueError("PD reward requires a workload configuration")
@@ -586,7 +589,7 @@ def train(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True, help="New output directory")
-    parser.add_argument("--variant", choices=("A", "B", *SEGMENT_VARIANTS), default="A")
+    parser.add_argument("--variant", choices=("A", "B", *SEGMENT_VARIANTS, "C10"), default="A")
     parser.add_argument("--hidden-size", type=int, help="Width of both hidden layers in each actor and critic")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--smoke", action="store_true", help="Two short training rollouts for integration checks")
@@ -595,10 +598,10 @@ def main():
     parser.add_argument("--total-timesteps", type=int, help="Override formal training budget")
     parser.add_argument("--hardware", choices=HARDWARE, help="Fast TP4 hardware (default system1_lut32)")
     parser.add_argument("--workloads", type=Path,
-                        help="C8/C22 default: fast_qwen3_432.json, or three short traces with --smoke")
+                        help="C8/C10/C22 default: fast_qwen3_432.json, or three short traces with --smoke")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
     parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
-                        help="Reward denominator. Serving observations do not use a time reference.")
+                        help="Reward denominator. Serving uses PD for both reward and elapsed time.")
     parser.add_argument("--model-heads", action="store_true",
                         help="Three model-routed actor/critic output heads; requires --reward-baseline pd")
     parser.add_argument("--reward-assignment", choices=("online", "operator"), default="operator",
@@ -614,8 +617,8 @@ def main():
     continuation.add_argument("--recover-checkpoint", type=Path,
                               help="Recover completed PPO updates in a new directory; reinitialize sampling")
     args = parser.parse_args()
-    if args.workloads is None and args.variant not in ACTIVITY_VARIANTS:
-        parser.error("Choose --variant C8 or C22 for Fast serving, or provide explicit --workloads")
+    if args.workloads is None and args.variant not in STATE_FIELDS:
+        parser.error("Choose --variant C8, C10 or C22 for Fast serving, or provide explicit --workloads")
     train(args)
 
 

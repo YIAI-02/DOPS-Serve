@@ -50,11 +50,28 @@ python -m dops_sb3.serving.export_hetinfer "$out/ppo"
 ```
 
 - [ServingEnv.step](dops_sb3/serving/env.py) 每个决策段接收一组九位动作。连续含有 Prefill 的批次共用一次决策，包括分块和混合批次。进入纯 Decode 后立即决策，之后每 `max(16, ceil(D / 16))` 个成功的纯 Decode forward 再决策。D 取段首参与 Decode 的请求中最大的目标输出长度。遇到新 Prefill 时提前结束当前 Decode 段。
-- 每次 forward 仍独立选批、处理内存和计时。容量回退只缩批重试，沿用当前动作。PPO 奖励为本段累计耗时除以整批 PD 耗时后取负。C8 和 C22 的观测字段保持原定义，忙率仍取最近一次成功 forward。
+- 每次 forward 仍独立选批、处理内存和计时。容量回退只缩批重试，沿用当前动作。PPO 奖励为本段累计耗时除以整批 PD 耗时后取负。忙率按上一整个决策段累计设备计算时间，先在同侧 rank 之间取平均，再除以该段时长。
 - 同步工况的首个输出来自最后一个 Prefill 分块。BS 8、输入 512、输出 64 的 72 次 forward 分为 9、16、16、16、15 五段。训练日志的 `l` 等于 `prefill_decisions + decode_decisions`，`forwards` 单列。旧版逐次决策的训练日志和采样快照应使用原版环境读取。
 - 正式训练预算单位为决策。同样的步数将执行更多 forward。部署到 Het-Infer 时也需要在调用策略的位置按上述规则复用动作，单头模型文件只包含网络。
 - PD 在 NPU 执行 Prefill、PIM 执行 Decode。单条轨迹总奖励为 `−T策略 / T_PD`，加速比为 `T_PD / T策略`。全 NPU、全 PIM 和 PD 共用同一组工况与硬件。
 - `--final-only` 保留周期评估和检查点。训练结束后只重放 Final。查看 `summary.json` 中的 `final`，导出的三个策略位于 `hetinfer/last_model/`。
+
+## C8 和 C10 的对照
+
+两个变体共用同一组热启动 PD 基线。将上面的 `--variant C8` 换成 `--variant C10`，使用新的输出目录。实验的 `experiment.json` 会记录输入顺序。模型编号只用于训练时选头，导出单头后直接输入下表的 8 维或 10 维。
+
+| 位置 | 字段 | 定义 |
+| --- | --- | --- |
+| 1 | 累计时延 | 从首条请求到达算起的累计时间除以该工况完整的 PD 时延 |
+| 2–3 | 设备忙率 | 上一决策段 NPU、PIM 的平均忙率，首段为零 |
+| 4 | KV 长度 | 已到达且未完成的请求的平均历史长度，取 log1p |
+| 5–7 | 请求规模 | 完整输入长度、目标输出长度和活跃请求数，分别取 log1p。异长批次用活跃请求的最大输入和最大目标输出 |
+| 8 | 阶段 | 纯 Decode 为 1，含 Prefill 为 0 |
+| 9–10 | 仅 C10 | NPU、PIM 此时已用字节分别除以各自单 rank 容量，已释放临时工作区 |
+
+C22 保留为相同 8 维加两侧 7 类权重驻留率。旧版不同输入宽度的模型继续使用原实验源码。新模型部署需要在运行时实现同样的分段、状态构造和 PD 分母。
+
+博雅一号从独立实验目录提交 `sbatch source/slurm/fast_state_boya.sh C10`。目录内准备好 `source/`、`fixed.json`、`logs/` 和 `runs/`。加 `--smoke` 可单独短测。正式作业到达时限前按完整 rollout 保存，并用原任务号重排。
 
 ## 独立回放 Bifocal
 

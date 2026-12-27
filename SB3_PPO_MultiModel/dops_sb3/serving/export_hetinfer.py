@@ -31,9 +31,9 @@ def main():
     parser.add_argument("--checkpoint", default="last_model.zip", help="Path relative to the run directory")
     args = parser.parse_args()
     exp = json.loads((args.run / "experiment.json").read_text())
-    if ("serving" not in exp or exp["timeline_baseline"] is not None
+    if ("serving" not in exp or exp["timeline_baseline"] not in (None, "pd")
             or exp["model_id_order"] != list(QWEN3)):
-        raise ValueError("Expected a serving run with no time feature and Qwen3 heads")
+        raise ValueError("Expected a Qwen3 serving run with a supported time reference")
     workloads = json.loads((args.run / "workloads.json").read_text())
     model = PPO.load(args.run / args.checkpoint, device="cpu")
     out = args.run / "hetinfer" / Path(args.checkpoint).stem

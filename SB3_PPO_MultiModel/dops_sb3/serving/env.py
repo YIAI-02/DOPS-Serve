@@ -10,6 +10,16 @@ from ..execution import OPERATORS, QWEN3, make_evaluator, workload_key
 from .forward import Forward
 from .memory_manager import CapacityError, MemoryManager
 from .request_scheduler import Request, RequestScheduler, Row
+from .weight_cache import WEIGHTS
+
+
+C8_FIELDS = ("elapsed_over_pd", "npu_busy", "pim_busy", "log1p_kv_mean",
+             "log1p_prefill_len", "log1p_decode_len", "log1p_batch", "is_decode")
+STATE_FIELDS = {
+    "C8": C8_FIELDS,
+    "C10": C8_FIELDS + ("npu_memory_fraction", "pim_memory_fraction"),
+    "C22": C8_FIELDS + tuple(f"{side}_{op}_residency" for side in ("npu", "pim") for op in WEIGHTS),
+}
 
 
 def requests(workload):
@@ -63,8 +73,8 @@ class ServingEnv(gym.Env):
     def __init__(self, evaluator=None, *, variant, workloads, environment, serving, normalizations,
                  reward_normalizations, model_heads=True, evaluators=None, record_token_times=False,
                  max_refresh_interval=None, checkpoint_episodes=False, resume_episode=None):
-        if not model_heads or variant not in ("C8", "C22") or max_refresh_interval is not None:
-            raise ValueError("Serving requires C8/C22 with model heads and no max_refresh_interval")
+        if not model_heads or variant not in STATE_FIELDS or max_refresh_interval is not None:
+            raise ValueError("Serving requires C8/C10/C22 with model heads and no max_refresh_interval")
         self.variant, self.environment, self.workloads = variant, environment, workloads
         self.serving, self.model_heads = serving, model_heads
         self.record_token_times = record_token_times
@@ -75,9 +85,8 @@ class ServingEnv(gym.Env):
             ev = evaluators[name] if evaluators is not None else make_evaluator(name, environment=environment)
             f = self.forwards[name] = Forward(ev)
             self.initial[name] = prime(f) if serving.get("warm", True) else (MemoryManager(f.hw), 0)
-        count = len(f.hw.npus) + len(f.hw.pims)
         self.action_space = spaces.MultiBinary(len(OPERATORS))
-        self.observation_space = spaces.Box(0, np.inf, (count + 5 + 14*(variant == "C22"),), np.float32)
+        self.observation_space = spaces.Box(0, np.inf, (len(STATE_FIELDS[variant]) + 1,), np.float32)
 
     def _select(self):
         self.start = max(self.now, self.scheduler.pending[0].arrival_ms*1000)
@@ -85,11 +94,19 @@ class ServingEnv(gym.Env):
 
     def _observation(self):
         # 只观测已完成的忙率和当前候选。模型编号只用于训练时选头。
-        rows = self.rows
-        state = self.busy.copy()
-        state.extend(np.log1p([sum(r.history for r in rows), sum(r.tokens for r in rows),
-                               sum(r.output for r in rows), len(rows)]))
-        if self.variant == "C22":
+        # 统计已到达、未完成的请求，包含暂时被 token 预算挡住的行。
+        # 同步批次使用每条请求的完整输入和目标输出长度，异长批次取当前最大值。
+        active = [r for r in self.scheduler.pending if r.arrival_ms*1000 <= self.start]
+        history = sum(self.scheduler.history[r.request_id] for r in active)
+        state = [self.elapsed_s / self.reward_normalization_s, *self.busy]
+        state.extend(np.log1p([history / len(active) if active else 0,
+                               max((r.input_length for r in active), default=0),
+                               max((r.output_length for r in active), default=0), len(active)]))
+        state.append(int(bool(self.rows) and self._decode_only()))
+        if self.variant == "C10":
+            # 上一个 forward 的 workspace 已经释放。两侧分别按单 rank 的容量计算。
+            state.extend(used / capacity for used, capacity in zip(self.memory.used, self.memory.capacity))
+        elif self.variant == "C22":
             state.extend(self.memory.weights.residency(self.forward.shape.layer_num))
         state.append(QWEN3.index(self.name))
         return np.asarray(state, dtype=np.float32)
@@ -119,7 +136,7 @@ class ServingEnv(gym.Env):
         self.memory = template.fork()
         self.memory.peak = self.memory.used.copy()
         self.origin = self.now = self.scheduler.pending[0].arrival_ms*1000
-        self.busy = [0.] * (len(self.forward.hw.npus) + len(self.forward.hw.pims))
+        self.busy = [0., 0.]
         self.traffic, self.counts = Counter(), Counter()
         self.episode_actions = []
         self._select()
@@ -156,14 +173,13 @@ class ServingEnv(gym.Env):
         self.counts.update(attempt.stats)
         self.counts["forwards"] += 1
         self.traffic.update(tl.bytes)
-        self.busy = [tl.busy[d]/(tl.end - tl.start) for d in tl.compute]
         self.now = tl.end
         self.memory.finish(self.scheduler.complete(self.rows, self.now))
         if self.scheduler.pending:
             self._select()
         else:
             self.rows = []
-        return True
+        return tl
 
     def step(self, action):
         bits = [int(x) for x in action]
@@ -180,16 +196,24 @@ class ServingEnv(gym.Env):
 
         # 混合批次仍含 Prefill，整批沿用该段动作。切换阶段时先把新候选交给 PPO。
         forwards = 0
+        busy_us = [0., 0.]
+        hw = self.forward.hw
         while True:
-            if not self._advance(bits):
+            tl = self._advance(bits)
+            if not tl:
                 # 缩批后取回本段的动作重试，不重复采样，也不消耗 Decode 间隔。
                 continue
+            # 同侧 TP 分片取均值。跨 forward 按实际忙时累加，失败的尝试不计入。
+            for side, ranks in enumerate((hw.npus, hw.pims)):
+                busy_us[side] += sum(tl.busy[d] for d in ranks) / len(ranks)
             forwards += 1
             if not self.rows or (decode and forwards == interval) or self._decode_only() != decode:
                 break
 
         # 时间仍用整条轨迹 PD 做归一化。其余负载字段与 Het-Infer 的候选行语义一致。
-        reward = -(self.now-start)*1e-6 / self.reward_normalization_s
+        duration = self.now - start
+        self.busy = [us / duration for us in busy_us]
+        reward = -duration*1e-6 / self.reward_normalization_s
         done = not self.scheduler.pending
         info = {}
         if done:

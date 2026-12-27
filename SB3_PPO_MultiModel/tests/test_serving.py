@@ -126,7 +126,7 @@ def test_retry_rolls_back_failed_forward(ev):
     env.initial[QWEN3[0]] = MemoryManager(tiny), 0
     env.reset()
     assert not env._advance(NPU)
-    assert env.elapsed_s == 0 and env._observation()[11] == pytest.approx(np.log1p(1))
+    assert env.elapsed_s == 0 and env._observation()[6] == pytest.approx(np.log1p(2))
     assert len(env.rows) == 1 and env.memory.used == [0,0] and not env.traffic
     env.reset()
     _, reward, done, _, info = env.step(NPU)
@@ -285,7 +285,7 @@ def test_pressure_reloads_real_weights(ev):
     assert env.memory.peak[1] <= f.hw.pim_bytes
 
 
-@pytest.mark.parametrize("variant,width", [("C8", 12), ("C22", 26)])
+@pytest.mark.parametrize("variant,width", [("C8", 8), ("C10", 10), ("C22", 22)])
 def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width):
     import torch
     from stable_baselines3 import PPO
@@ -297,16 +297,20 @@ def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width):
                      evaluators={QWEN3[0]:ev}, normalizations={}, reward_normalizations={workload_key(w):1.})
     obs, _ = env.reset()
     assert obs.shape == (width + 1,)
-    np.testing.assert_array_equal(obs[:8], np.zeros(8))
-    np.testing.assert_allclose(obs[8:12], np.log1p([0,128,4,4]))
-    after = env.step([0,1,0,0,1,0,0,1,0])[0]
-    np.testing.assert_allclose(after[:8], env.busy)
-    np.testing.assert_allclose(after[8:12], np.log1p([128,4,4,4]))
+    np.testing.assert_allclose(obs[:8], [0, 0, 0, *np.log1p([0,32,2,4]), 0])
+    bits = [0,1,0,0,1,0,0,1,0]
+    after, reward, *_ = env.step(bits)
+    np.testing.assert_allclose(after[:8], [-reward, *env.busy, *np.log1p([32,32,2,4]), 1])
     if variant == "C22":
-        np.testing.assert_array_equal(after[12:-1], np.ones(14))
+        np.testing.assert_array_equal(after[8:-1], np.ones(14))
+    if variant == "C10":
+        np.testing.assert_allclose(after[8:10], np.divide(env.memory.used, env.memory.capacity))
+        assert np.all(after[8:10] >= obs[8:10]) and np.any(after[8:10] > obs[8:10])
     env.reward_normalizations[workload_key(w)] = 2.
     env.reset()
-    np.testing.assert_array_equal(after, env.step([0,1,0,0,1,0,0,1,0])[0])
+    changed = env.step(bits)[0]
+    assert changed[0] == pytest.approx(after[0] / 2)
+    np.testing.assert_array_equal(after[1:], changed[1:])
 
     trained = PPO(ModelHeadPolicy, env, device="cpu", seed=0, policy_kwargs=dict(net_arch=dict(pi=[8,8], vf=[8,8])))
     x = np.stack([obs, after])
@@ -324,6 +328,38 @@ def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width):
             torch.testing.assert_close(v, u)
             torch.testing.assert_close(trained.policy.get_distribution(torch.as_tensor(x)).distribution.logits,
                                        frozen.policy.get_distribution(torch.as_tensor(x[:, :-1])).distribution.logits)
+
+
+@pytest.mark.parametrize("hardware", ["system1_lut32", "system2_lut32"])
+def test_c8_c10_same_segment_and_active_batch(hardware):
+    w = dict(model_variant=QWEN3[0], batch=8, prefill_len=129, decode_len=19)
+    ev = make_evaluator(QWEN3[0], environment=HARDWARE[hardware])
+    opts = dict(environment=HARDWARE[hardware], workloads=[w], serving={}, evaluators={QWEN3[0]:ev},
+                normalizations={}, reward_normalizations={workload_key(w):2.})
+    a, b = (ServingEnv(variant=v, **opts) for v in ("C8","C10"))
+    x, y = a.reset()[0], b.reset()[0]
+    assert len(a.rows) == 4
+    np.testing.assert_allclose(x[:8], [0,0,0,*np.log1p([0,129,19,8]),0])
+    np.testing.assert_array_equal(x[:8], y[:8])
+    ref = ServingEnv(variant="C8", **opts)
+    ref.reset()
+    cumulative = 0.
+    for bits in (NPU, PIM, NPU):
+        x, reward, done, _, info = a.step(bits)
+        y, other, *rest = b.step(bits)
+        assert other == reward and info == rest[-1]
+        np.testing.assert_array_equal(x[:8], y[:8])
+        np.testing.assert_allclose(y[8:10], np.divide(b.memory.used, b.memory.capacity))
+        cumulative -= reward
+        assert x[0] == pytest.approx(cumulative)
+        start = ref.now
+        busy = np.zeros(2)
+        while ref.counts["forwards"] < a.counts["forwards"]:
+            tl = ref._advance(bits)
+            busy += [np.mean([tl.busy[d] for d in ranks]) for ranks in (tl.hw.npus, tl.hw.pims)]
+        np.testing.assert_allclose(x[1:3], busy/(ref.now-start))
+    assert done and not any(b.memory.workspace)
+    np.testing.assert_array_equal(y[8:10], b.reset()[0][8:10])
 
 
 def test_system2_simulator_timing(ev):
