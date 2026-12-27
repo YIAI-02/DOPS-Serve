@@ -31,11 +31,11 @@ python -m dops_sb3.train --smoke --hardware system2_lut32 --variant C8 \
 python -m dops_sb3.verify_run "$out/ppo"
 ```
 
-短测省略 `--workloads` 时，每个模型各用 BS 4、输入 128、输出 16，执行两个 rollout。验收检查参数更新、有限损失、日志和重载回放，结果写入 `verification.json`。
+短测省略 `--workloads` 时，每个模型各用 BS 4、输入 128、输出 16，执行两个 rollout。每条短轨迹执行 16 次 forward，PPO 决策 2 次。验收检查参数更新、有限损失、日志和重载回放，结果写入 `verification.json`。
 
 ## 生成基线、训练和导出
 
-沿用上面的环境变量。下面是 System 2 的 C8 配置，每轮 64 个环境各采 36 步。切换到 System 1 时将 `hw` 设为 `system1_lut32` 并重新生成基线。
+沿用上面的环境变量。下面是 System 2 的 C8 配置，每轮 64 个环境各采 36 次决策。切换到 System 1 时将 `hw` 设为 `system1_lut32` 并重新生成基线。
 
 ```bash
 hw=system2_lut32
@@ -49,7 +49,10 @@ python -m dops_sb3.verify_run "$out/ppo" --workers 64 &&
 python -m dops_sb3.serving.export_hetinfer "$out/ppo"
 ```
 
-- [ServingEnv](dops_sb3/serving/env.py) 每次 forward 接收九个二值放置决策。C8 使用设备忙率和请求特征，C22 另加权重驻留特征。模型编号只用于选择动作头和价值头。
+- [ServingEnv.step](dops_sb3/serving/env.py) 每个决策段接收一组九位动作。连续含有 Prefill 的批次共用一次决策，包括分块和混合批次。进入纯 Decode 后立即决策，之后每 `max(16, ceil(D / 16))` 个成功的纯 Decode forward 再决策。D 取段首参与 Decode 的请求中最大的目标输出长度。遇到新 Prefill 时提前结束当前 Decode 段。
+- 每次 forward 仍独立选批、处理内存和计时。容量回退只缩批重试，沿用当前动作。PPO 奖励为本段累计耗时除以整批 PD 耗时后取负。C8 和 C22 的观测字段保持原定义，忙率仍取最近一次成功 forward。
+- 同步工况的首个输出来自最后一个 Prefill 分块。BS 8、输入 512、输出 64 的 72 次 forward 分为 9、16、16、16、15 五段。训练日志的 `l` 等于 `prefill_decisions + decode_decisions`，`forwards` 单列。旧版逐次决策的训练日志和采样快照应使用原版环境读取。
+- 正式训练预算单位为决策。同样的步数将执行更多 forward。部署到 Het-Infer 时也需要在调用策略的位置按上述规则复用动作，单头模型文件只包含网络。
 - PD 在 NPU 执行 Prefill、PIM 执行 Decode。单条轨迹总奖励为 `−T策略 / T_PD`，加速比为 `T_PD / T策略`。全 NPU、全 PIM 和 PD 共用同一组工况与硬件。
 - `--final-only` 保留周期评估和检查点。训练结束后只重放 Final。查看 `summary.json` 中的 `final`，导出的三个策略位于 `hetinfer/last_model/`。
 

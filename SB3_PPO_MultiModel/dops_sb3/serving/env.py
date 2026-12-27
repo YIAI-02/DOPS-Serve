@@ -19,11 +19,15 @@ def requests(workload):
             for i in range(workload["batch"])]
 
 
+def decode_interval(decode_length):
+    return max(16, (decode_length + 15) // 16)
+
+
 def prepare_workloads(spec):
     if spec.get("serving") is None:
         raise ValueError("Fast workloads require a serving configuration")
     if spec.get("max_refresh_interval") is not None:
-        raise ValueError("Serving schedules every forward. Omit max_refresh_interval")
+        raise ValueError("Serving uses a length-dependent Decode interval. Omit max_refresh_interval")
     seen = set()
     for w in spec["train"] + spec["heldout"]:
         if w.get("model_variant") not in QWEN3:
@@ -54,12 +58,13 @@ def prime(forward):
 
 class ServingEnv(gym.Env):
     max_refresh_interval = None
+    decision_unit = "prefill or decode segment"
 
     def __init__(self, evaluator=None, *, variant, workloads, environment, serving, normalizations,
                  reward_normalizations, model_heads=True, evaluators=None, record_token_times=False,
                  max_refresh_interval=None, checkpoint_episodes=False, resume_episode=None):
         if not model_heads or variant not in ("C8", "C22") or max_refresh_interval is not None:
-            raise ValueError("Serving requires C8/C22 with model heads and one decision per forward")
+            raise ValueError("Serving requires C8/C22 with model heads and no max_refresh_interval")
         self.variant, self.environment, self.workloads = variant, environment, workloads
         self.serving, self.model_heads = serving, model_heads
         self.record_token_times = record_token_times
@@ -106,6 +111,8 @@ class ServingEnv(gym.Env):
         self.reward_normalization_s = self.reward_normalizations[key]
         trace = requests(self.workload)
         self.inputs = {r.request_id:r.input_length for r in trace}
+        self.outputs = {r.request_id:r.output_length for r in trace}
+        self.prefill_decisions = self.decode_decisions = 0
         self.scheduler = RequestScheduler(trace, **{k:v for k,v in self.serving.items() if k != "warm"})
         template, self.warmup_us = self.initial[self.name]
         # 不能只 reset_state：设备/链路时钟、权重缓存和 KV 都必须回到未执行过的状态。
@@ -128,10 +135,11 @@ class ServingEnv(gym.Env):
     def decoding(self):
         return {r.request_id for r in self.rows if r.history >= self.inputs[r.request_id]}
 
-    def step(self, action):
-        bits = [int(x) for x in action]
-        if self.checkpoint_episodes:
-            self.episode_actions.append(bits)
+    def _decode_only(self):
+        return all(r.history >= self.inputs[r.request_id] for r in self.rows)
+
+    def _advance(self, bits):
+        """尝试一次 forward。PPO 和固定基线分别控制何时换动作。"""
         # 仅在一个完整 forward 开始时应用自回归边界；每个 RL step 不加 barrier。
         attempt = self.memory.fork()
         try:
@@ -142,29 +150,56 @@ class ServingEnv(gym.Env):
             # 回滚整个尝试，缩批后重新取策略动作。没有提交的时间、KV 和传输均不计费。
             self.rows.pop()
             self.counts["admission_deferrals"] += 1
-            return self._observation(), 0., False, False, {"deferred":True}
+            return False
 
         self.memory = attempt
         self.counts.update(attempt.stats)
         self.counts["forwards"] += 1
         self.traffic.update(tl.bytes)
         self.busy = [tl.busy[d]/(tl.end - tl.start) for d in tl.compute]
-        # 时间仍用整条轨迹 PD 做归一化。其余负载字段与 Het-Infer 的候选行语义一致。
-        reward = -(tl.end-self.now)*1e-6 / self.reward_normalization_s
         self.now = tl.end
         self.memory.finish(self.scheduler.complete(self.rows, self.now))
+        if self.scheduler.pending:
+            self._select()
+        else:
+            self.rows = []
+        return True
+
+    def step(self, action):
+        bits = [int(x) for x in action]
+        if self.checkpoint_episodes:
+            self.episode_actions.append(bits)
+        start = self.now
+        decode = self._decode_only()
+        if decode:
+            self.decode_decisions += 1
+            # 不读取尚未到达的请求。异长批次按本段开始时参与 Decode 的最长输出计算。
+            interval = decode_interval(max(self.outputs[r.request_id] for r in self.rows))
+        else:
+            self.prefill_decisions += 1
+
+        # 混合批次仍含 Prefill，整批沿用该段动作。切换阶段时先把新候选交给 PPO。
+        forwards = 0
+        while True:
+            if not self._advance(bits):
+                # 缩批后取回本段的动作重试，不重复采样，也不消耗 Decode 间隔。
+                continue
+            forwards += 1
+            if not self.rows or (decode and forwards == interval) or self._decode_only() != decode:
+                break
+
+        # 时间仍用整条轨迹 PD 做归一化。其余负载字段与 Het-Infer 的候选行语义一致。
+        reward = -(self.now-start)*1e-6 / self.reward_normalization_s
         done = not self.scheduler.pending
         info = {}
         if done:
-            self.rows = []
             info = dict(workload=workload_key(self.workload), model_variant=self.name,
                         batch=self.workload["batch"], prefill_len=self.workload["prefill_len"],
                         decode_len=self.workload["decode_len"], latency_s=self.elapsed_s,
                         speedup=self.reward_normalization_s/self.elapsed_s,
                         weight_load_B=self.traffic["weight"], forwards=self.counts["forwards"],
+                        prefill_decisions=self.prefill_decisions, decode_decisions=self.decode_decisions,
                         admission_deferrals=self.counts["admission_deferrals"])
-        else:
-            self._select()
         return self._observation(), reward, done, False, info
 
     def metrics(self):
@@ -193,14 +228,13 @@ def serving_baselines(evaluator, workload, serving):
                 dec = env.decoding()
                 if dec and len(dec) < len(env.rows):
                     rest, env.rows = env.rows[len(dec):], env.rows[:len(dec)]
-                    _, _, _, _, info = env.step([1]*9)
-                    if not info.get("deferred"):
+                    if env._advance([1]*9):
                         env.rows, env.start = rest, env.now
                     continue
                 side = int(bool(dec))
             else:
                 side = fixed
-            env.step([side]*9)
+            env._advance([side]*9)
         result[name] = dict(latency_s=env.elapsed_s, **env.metrics())
     pd_s = result["prefill_npu_decode_pim"]["latency_s"]
     for row in result.values():

@@ -24,7 +24,7 @@ from .env import ACTIVITY_VARIANTS, SEGMENT_VARIANTS, PlacementEnv
 from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
                         HARDWARE, QWEN3, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 from .model_head_policy import ModelHeadPolicy
-from .serving.env import ServingEnv, prepare_workloads, serving_baselines
+from .serving.env import ServingEnv, decode_interval, prepare_workloads, serving_baselines
 
 
 def placement_env(*args, serving=None, **kwargs):
@@ -62,6 +62,8 @@ def evaluate_policy(model, env, workload=None):
             operator_rewards.append(info["operator_rewards"])
     result = {"reward": float(sum(rewards)), "latency_s": info["latency_s"],
               "speedup": info["speedup"], "actions": actions}
+    if isinstance(env.unwrapped, ServingEnv):
+        result.update(prefill_decisions=info["prefill_decisions"], decode_decisions=info["decode_decisions"])
     if operator_rewards:
         result["operator_rewards"] = operator_rewards
     if env.unwrapped.record_token_times:
@@ -258,6 +260,8 @@ def train(args):
         prepare_workloads(workload_config)
         if args.variant not in ACTIVITY_VARIANTS or not model_heads:
             raise ValueError("Use --variant C8 or C22 --model-heads --reward-baseline pd with serving workloads")
+    if previous_path is not None and serving is not None and previous_experiment.get("decision_unit") != ServingEnv.decision_unit:
+        raise ValueError("Cannot resume per-forward training with segment decisions")
     if previous_path is not None and serving is not None and previous_experiment.get("timeline_baseline"):
         raise ValueError("Old serving checkpoints include the full-trace PD time feature. Start a new run.")
     if previous_path is not None and previous_experiment.get("serving") != serving:
@@ -312,8 +316,10 @@ def train(args):
     if args.smoke:
         smoke_rollout = (252 if args.variant in ("A", "B") else 256) if n_envs == 1 else config["n_steps"]
         if serving is not None:
-            sample = workload_config["train"][0]
-            smoke_rollout = n_envs * max(2, sample["decode_len"] + (sample["prefill_len"] - 1)//serving.get("chunk", 128))
+            # 最后一个 Prefill 分块已输出首 token。短测按一条同步轨迹的决策数分配采样步。
+            length = workload_config["train"][0]["decode_len"]
+            stride = decode_interval(length)
+            smoke_rollout = n_envs * max(2, 1 + (length - 1 + stride - 1)//stride)
             config["batch_size"] = smoke_rollout
         elif known_decode and environment in HARDWARE.values():
             # TP4 短测每路采一个完整参考批次，正式训练沿用 ppo.json。
@@ -365,7 +371,7 @@ def train(args):
         experiment["model_id_order"] = list(QWEN3 if variant_name in QWEN3 else MODEL_VARIANTS)
     if serving is not None:
         experiment.update(episode_unit="arrival trace", serving=serving, requested_timesteps=config["total_timesteps"],
-                          evaluation_interval_steps=config["eval_freq"], decision_unit="forward attempt")
+                          evaluation_interval_steps=config["eval_freq"], decision_unit=ServingEnv.decision_unit)
     elif known_decode:
         choices_per_segment = 1 if args.variant in SEGMENT_VARIANTS else len(OPERATORS)
         experiment.update(requested_timesteps=config["total_timesteps"], evaluation_interval_steps=config["eval_freq"],
@@ -437,7 +443,7 @@ def train(args):
     if workload_config and "model_variant" in train_workloads[0]:
         info_keys += ("model_variant",)
     if serving is not None:
-        info_keys += ("weight_load_B", "forwards", "admission_deferrals")
+        info_keys += ("weight_load_B", "forwards", "admission_deferrals", "prefill_decisions", "decode_decisions")
     eval_env = Monitor(eval_base, str(out / "eval.monitor.csv"), info_keywords=info_keys,
                        override_existing=state is None and not continuing)
     monitor_path = str(out / "train.monitor.csv")

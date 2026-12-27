@@ -109,10 +109,11 @@ def test_kv_switch_and_residency_are_independent(ev):
     env.reset()
     env.step(NPU)
     assert not env.memory.kv.blocks[1] and env.memory.kv.blocks[0]
-    env.step([0,0,0,1,0,0,0,0,0])
+    # 单独验证逐 forward 的 KV 迁移，允许在同一个 Decode 段中人为更换放置。
+    assert env._advance([0,0,0,1,0,0,0,0,0])
     assert env.traffic["kv_K"] == 36*17*ROW_BYTES and env.traffic["kv_V"] == 0
     assert env.traffic["attention_scores"] == 36*32*17*2
-    env.step([0,0,0,1,1,0,0,0,0])
+    assert env._advance([0,0,0,1,1,0,0,0,0])
     assert env.traffic["kv_K"] == env.traffic["kv_V"] == 36*18*ROW_BYTES
     assert not any(env.memory.kv.blocks) and env.traffic["weight"] == 0
 
@@ -124,13 +125,14 @@ def test_retry_rolls_back_failed_forward(ev):
     env.forwards[QWEN3[0]].hw = tiny
     env.initial[QWEN3[0]] = MemoryManager(tiny), 0
     env.reset()
-    obs, reward, done, _, info = env.step(NPU)
-    assert info["deferred"] and not done and not reward and env.elapsed_s == 0
+    assert not env._advance(NPU)
+    assert env.elapsed_s == 0 and env._observation()[11] == pytest.approx(np.log1p(1))
     assert len(env.rows) == 1 and env.memory.used == [0,0] and not env.traffic
-    assert obs[11] == pytest.approx(np.log1p(1))
-    assert not env.step(PIM)[2]
-    _, _, done, _, info = env.step(NPU)
+    env.reset()
+    _, reward, done, _, info = env.step(NPU)
     assert done and info["admission_deferrals"] == 1 and info["forwards"] == 2
+    assert (info["prefill_decisions"], info["decode_decisions"]) == (1, 0)
+    assert reward == pytest.approx(-env.elapsed_s)
     assert 0 < env.memory.peak[0] <= tiny.npu_bytes
     assert env.counts["weights_evicted"] and env.traffic["weight"] > 0
 
@@ -153,12 +155,13 @@ def test_trace_reward_and_first_output(ev):
         total += r
         assert env.observation_space.contains(obs)
         end.append(env.now)
-    assert seen == [2,2,1,1,1]
+    assert seen == [2,1] and info["forwards"] == 5
+    assert (info["prefill_decisions"], info["decode_decisions"]) == (1, 1)
     assert done and total == pytest.approx(-base["all_npu"]["latency_s"]/pd)
     assert info["speedup"] == pytest.approx(-1/total)
     a = next(r for r in env.scheduler.results if r["request_id"] == "a")
-    assert a["ttft_us"] == pytest.approx(end[2]-1000)
-    assert a["tpot_us"] == pytest.approx((end[-1]-end[2])/2)
+    assert a["ttft_us"] == pytest.approx(end[0]-1000)
+    assert a["tpot_us"] == pytest.approx((end[-1]-end[0])/2)
     assert not any(env.memory.kv.blocks) and not any(env.memory.workspace)
 
 
@@ -167,11 +170,73 @@ def test_full_pd_replay_and_chunked_history(ev):
     pd = serving_baselines(ev, w, {"chunk":4})["prefill_npu_decode_pim"]["latency_s"]
     env = make_env(ev, w, chunk=4, pd=pd)
     env.reset()
-    total = sum(env.step(a)[1] for a in (NPU,NPU,PIM,PIM))
+    total = sum(env.step(a)[1] for a in (NPU,PIM))
     assert total == pytest.approx(-1)
     assert env.counts["forwards"] == 4
     assert env.traffic["weight"] == 0 and env.traffic["kv_K"] == 2*8*36*ROW_BYTES
     assert env.forward.cost.request_phase == "decode"
+
+
+@pytest.mark.parametrize("length,stride", [(1,16), (64,16), (128,16), (256,16), (257,17),
+                                            (512,32), (1024,64), (2048,128), (4096,256)])
+def test_decode_interval(length, stride):
+    from dops_sb3.serving.env import decode_interval
+    assert decode_interval(length) == stride
+
+
+def test_mixed_prefill_then_decode_segments(ev):
+    w = dict(model_variant=QWEN3[0], batch=8, prefill_len=512, decode_len=64)
+    env = make_env(ev, w, pd=2.)
+    env.checkpoint_episodes = True
+    env.reset()
+    for i, expected in enumerate((9, 25, 41, 57, 72)):
+        start = env.now
+        _, reward, done, _, info = env.step(NPU if i == 0 else PIM)
+        assert env.counts["forwards"] == expected
+        assert reward == pytest.approx(-(env.now-start)*1e-6/2)
+        assert done == (i == 4)
+        if not done:
+            assert len(env.decoding()) == len(env.rows)
+    assert (info["prefill_decisions"], info["decode_decisions"]) == (1, 4)
+    assert env.sampling_state()["actions"] == [NPU] + [PIM]*4
+    assert len(env.scheduler.results) == 8 and env.traffic["weight"] == 0
+
+
+def test_segment_resume(ev):
+    w = dict(model_variant=QWEN3[0], batch=1, prefill_len=257, decode_len=34)
+    env = make_env(ev, w)
+    env.checkpoint_episodes = True
+    env.reset(seed=12)
+    env.step(NPU)
+    obs = env.step(PIM)[0]
+    assert env.counts["forwards"] == 19
+    copy = make_env(ev, w)
+    copy.resume_episode = env.sampling_state()
+    np.testing.assert_array_equal(copy.reset()[0], obs)
+    assert copy.now == env.now and copy.memory.used == env.memory.used
+    for bits in [NPU, PIM]:
+        assert copy.step(bits)[1:] == env.step(bits)[1:]
+    assert env.counts["forwards"] == 36
+
+
+def test_late_prefill_interrupts_decode(ev):
+    # 第二条请求在纯 Decode 期间到达。新混合批次需要新的 Prefill 决策。
+    w = dict(model_variant=QWEN3[0], trace_id="late", requests=[
+        dict(request_id="a", arrival_ms=0, input_length=8, output_length=18),
+        dict(request_id="b", arrival_ms=0, input_length=4, output_length=2)])
+    prepare_workloads(dict(serving={}, train=[w], heldout=[]))
+    probe = make_env(ev, dict(model_variant=QWEN3[0], batch=1, prefill_len=8, decode_len=18))
+    probe.reset()
+    probe.step(NPU)
+    w["requests"][1]["arrival_ms"] = probe.now/1000 + .001
+    env = make_env(ev, w)
+    env.reset()
+    env.step(NPU)
+    env.step(PIM)
+    assert env.counts["forwards"] == 2 and len(env.rows) == 2
+    env.step(NPU)
+    _, _, done, _, info = env.step(PIM)
+    assert done and (info["prefill_decisions"], info["decode_decisions"]) == (2, 2)
 
 
 def test_reclaim_insertion_order_after_unpin():

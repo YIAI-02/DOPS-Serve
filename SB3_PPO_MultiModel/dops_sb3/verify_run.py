@@ -11,6 +11,7 @@ from stable_baselines3 import PPO
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from .env import PlacementEnv
+from .serving.env import ServingEnv
 from .execution import ROOT, model_shapes
 from .train import evaluate_policy, evaluate_workloads, placement_env, write_json
 
@@ -18,6 +19,8 @@ from .train import evaluate_policy, evaluate_workloads, placement_env, write_jso
 def verify_run(out, workers=1):
     summary = json.loads((out / "summary.json").read_text())
     experiment = json.loads((out / "experiment.json").read_text())
+    if "serving" in experiment and experiment.get("decision_unit") != ServingEnv.decision_unit:
+        raise ValueError("Use the original per-forward environment to verify this run")
     environment = experiment["environment"]
     if json.loads((ROOT / environment).read_text()) != json.loads((out / "environment_config.json").read_text()):
         raise ValueError("Saved environment differs from the current hardware or timing configuration")
@@ -78,7 +81,10 @@ def verify_run(out, workers=1):
             counts = Counter(r["workload"] for r in monitor)
             assert all(counts[key] == count for key, count in summary["workload_counts"].items())
             if "serving" in experiment:
-                assert all(int(r["l"]) == int(r["forwards"]) + int(r["admission_deferrals"]) for r in monitor)
+                assert all(0 < int(r["l"]) == int(r["prefill_decisions"]) + int(r["decode_decisions"])
+                           <= int(r["forwards"]) for r in monitor)
+                for row in restored["workloads"].values():
+                    assert len(row["actions"]) == 9 * (row["prefill_decisions"] + row["decode_decisions"])
                 assert sum(int(r["batch"]) for r in monitor) == summary["complete_requests"]
             else:
                 lengths = experiment["episode_steps_by_workload"]

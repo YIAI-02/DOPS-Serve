@@ -21,13 +21,15 @@ def test_model_head_resume_matches_uninterrupted(tmp_path, monkeypatch, variant,
     configs.mkdir()
     shutil.copy2(trainer.ROOT / "configs/system1_lut32.json", configs)
     config = json.loads((trainer.ROOT / "configs/ppo.json").read_text())
-    config.update(n_steps=36 * n_envs, batch_size=6, n_epochs=1)
+    # 本例一条轨迹只有两次决策。每路采奇数步，确保快照保留已完成 Prefill 的半条轨迹。
+    rollout = 35 * n_envs
+    config.update(n_steps=rollout, batch_size=5, n_epochs=1)
     trainer.write_json(configs / "ppo.json", config)
     workloads = [{"model_variant": model, "prefill_len": 64, "batch": 1, "decode_len": 5}
                  for model in QWEN3]
     trainer.write_json(configs / "workloads.json", {
         "train": workloads, "heldout": [], "serving": {"warm": True},
-        "training_timesteps": {"C": 72 * n_envs}, "periodic_evaluations": 2,
+        "training_timesteps": {"C": 2 * rollout}, "periodic_evaluations": 2,
     })
     monkeypatch.setattr(trainer, "ROOT", tmp_path)
     monkeypatch.setenv("SLURM_JOB_END_TIME", "9999999999")
@@ -41,7 +43,7 @@ def test_model_head_resume_matches_uninterrupted(tmp_path, monkeypatch, variant,
     original_check = RequeueAtDeadline._check
 
     def stop_after_update(callback):
-        if callback.num_timesteps == 36 * n_envs:
+        if callback.num_timesteps == rollout:
             callback.deadline = 0
         return original_check(callback)
 
@@ -54,7 +56,7 @@ def test_model_head_resume_matches_uninterrupted(tmp_path, monkeypatch, variant,
     trainer.train(args)
     verify_run(args.out, workers=min(n_envs, 3))
     resumed = PPO.load(args.out / "last_model.zip", device="cpu")
-    assert resumed.num_timesteps == full.num_timesteps == 72 * n_envs
+    assert resumed.num_timesteps == full.num_timesteps == 2 * rollout
     for name, actual in resumed.policy.state_dict().items():
         torch.testing.assert_close(actual, full.policy.state_dict()[name], rtol=0, atol=0)
     assert json.loads((args.out / "summary.json").read_text())["final"] == json.loads(
