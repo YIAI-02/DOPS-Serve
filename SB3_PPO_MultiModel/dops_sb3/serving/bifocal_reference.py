@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 
-from ..execution import ROOT, make_evaluator
+from ..execution import ROOT, SCALE_MODELS, make_evaluator
 from .bifocal_inputs import hardware_file
 from .bifocal import RANDOMS, dataset, simulate
 
@@ -104,7 +104,7 @@ def bifocal_evaluator(params, batch, prompt_length, reservation, environment, mo
 def original(directory, case, params, *, engine="native", record=None, indices=None):
     """默认全程走 Python 原版打分。仅抽查时才用批量核推进未指定的步骤。"""
     s,m,b,p,d = case
-    ev = bifocal_evaluator(params, b, p, d, hardware_file(directory, s), "qwen3-" + m)
+    ev = bifocal_evaluator(params, b, p, d, hardware_file(directory, s, m), m if m in SCALE_MODELS else "qwen3-" + m)
     sc = ev.initial.scheduler
     sc.trials = 0
 

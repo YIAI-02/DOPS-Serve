@@ -29,25 +29,34 @@ class RequeueAtDeadline(BaseCallback):
         self._check()
 
     def _check(self):
-        if time.time() < self.deadline:
-            return
+        due = time.time() >= self.deadline
         vec = self.training_env
-        directory = self.out / f"resume_{self.num_timesteps}"
+        # 节点故障也会触发重排。轮换两个目录，写完新状态后再切换指针。
+        current = self.out / "resume_next"
+        previous = current.read_text() if current.exists() else None
+        directory = self.out / ("resume_b" if previous == "resume_a" else "resume_a")
         directory.mkdir(exist_ok=True)
-        self.model.logger.record("time/total_timesteps", self.num_timesteps)
-        self.model.logger.dump(self.num_timesteps)
+        if due:
+            self.model.logger.record("time/total_timesteps", self.num_timesteps)
+            self.model.logger.dump(self.num_timesteps)
         self.model.save(directory / "model")
         state = {"episodes": vec.env_method("sampling_state"), "returns": vec.episode_returns,
                  "lengths": vec.episode_lengths, "count": vec.episode_count, "start": vec.t_start,
                  "wall": self.previous_wall + time.monotonic() - self.start,
                  "torch": torch.get_rng_state(), "numpy": np.random.get_state(), "python": random.getstate()}
+        # 轨迹日志只追加，进度表和评估历史可能整文件重写。恢复时退回同一更新点。
+        state["monitor_bytes"] = (self.out / "train.monitor.csv").stat().st_size
+        state["progress"] = (self.out / "progress.csv").read_bytes()
+        history = self.out / "eval/workloads.json"
+        state["history"] = history.read_bytes() if history.exists() else b"[]"
         with (directory / "sampling.pkl").open("wb") as f:
             pickle.dump(state, f)
         pointer = self.out / "resume_next.tmp"
         pointer.write_text(directory.name)
-        pointer.replace(self.out / "resume_next")
-        vec.close()
-        raise SystemExit(75)
+        pointer.replace(current)
+        if due:
+            vec.close()
+            raise SystemExit(75)
 
 
 def resume_logger(out):
@@ -56,7 +65,7 @@ def resume_logger(out):
     temporary = out / "progress.resume.csv"
     history = current.read_text()
     writer = CSVOutputFormat(str(temporary))
-    writer.keys = next(csv.reader(history.splitlines()))
+    writer.keys = next(csv.reader(history.splitlines()), [])
     writer.file.write(history)
     writer.file.flush()
     os.replace(temporary, current)

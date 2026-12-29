@@ -157,8 +157,13 @@ class FixedPlacementEvaluator(PlacementEvaluator):
             if cfg["model_variant"].startswith("qwen3-") != model_variant.startswith("qwen3-"):
                 raise ValueError("Qwen3 and legacy workloads require different configurations")
             cfg["model_variant"] = model_variant
+        if cfg["model_variant"] == "123b":
+            cfg["model_family"] = "mistral"
         cluster = demo_cluster(cfg)
         graph, self.shape = build_graph(cfg)
+        if "pipeline" in cfg:
+            pp = cfg["pipeline"]
+            pp.setdefault("layers_per_stage", math.ceil(self.shape.layer_num / pp["stages"]))
         # 保持原有按生产者插入顺序提交传输的规则，避免共享链路上的到达顺序变化。
         position = {nid: i for i, nid in enumerate(graph.nodes)}
         for predecessors in graph.pred.values():
@@ -169,10 +174,10 @@ class FixedPlacementEvaluator(PlacementEvaluator):
             if len(label.tp_pims) != cfg["tp_qkv_effective"] or len(label.tp_pims) != cfg["tp_ffn_effective"]:
                 raise ValueError("Pinned TP requires one attention and FFN shard per PIM")
             npus = tuple(d.name for d in cluster.devices_by_type("npu"))
-            if len(npus) not in (1, len(label.tp_pims)):
-                raise ValueError("Pinned TP requires one shared NPU or one NPU per shard")
+            if len(npus) not in (1, 2, len(label.tp_pims)) or len(label.tp_pims) % len(npus):
+                raise ValueError("Pinned TP needs a whole number of shards per NPU")
             # 单 NPU 复用同一设备，多 NPU 按分片与 PIM 一一对应。
-            label.tp_npus = npus * len(label.tp_pims) if len(npus) == 1 else npus
+            label.tp_npus = npus * (len(label.tp_pims) // len(npus))
         label.qk_sv_same_device = cfg.get("qk_sv_same_device", False)
         cost = RaggedCostModel(cluster, cfg)
         scheduler = ContinuousScheduler(cluster, cost, label, batch=1, seq_len=cfg["prefill_len"],

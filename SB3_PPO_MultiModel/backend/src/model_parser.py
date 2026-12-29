@@ -20,6 +20,7 @@ FILE_MAP = {
     ("llama","13b"): "llama_13b_shape.json",
     ("llama","70b"): "llama_70b_shape.json",
     ("llama","405b"): "llama_405b_shape.json",
+    ("mistral","123b"): "mistral_123b_shape.json",
     ("mixtral", "8x7b"):  "mixtral_8x7b_shape.json",
     ("qwen", "1.8b"): "qwen_1.8b_shape.json",
     **{("qwen", name): f"{name}_shape.json" for name in ("qwen3-4b", "qwen3-8b", "qwen3-14b")},

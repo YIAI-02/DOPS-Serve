@@ -1,12 +1,13 @@
 """一条到达轨迹为一个 episode；每次放置前由 RequestScheduler 选择真实候选行。"""
 from collections import Counter
+from math import gcd
 from statistics import mean
 
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
-from ..execution import OPERATORS, QWEN3, make_evaluator, workload_key
+from ..execution import OPERATORS, QWEN3, SCALE_MODELS, make_evaluator, workload_key
 from .forward import Forward
 from .memory_manager import CapacityError, MemoryManager
 from .request_scheduler import Request, RequestScheduler, Row
@@ -30,7 +31,53 @@ def requests(workload):
 
 
 def decode_interval(decode_length):
-    return max(16, (decode_length + 15) // 16)
+    return min(256, (decode_length + 15) // 16)
+
+
+def sampling_groups(workloads, n_envs, group_by):
+    if group_by == "decode":
+        groups = {}
+        for i, w in enumerate(workloads):
+            groups.setdefault(w["decode_len"], {}).setdefault(w["model_variant"], []).append(i)
+        return list(groups.values())
+
+    # 同一模型内按 Decode 阶段累计访问的 KV 行数排序。只用于分组，不改奖励或仿真。
+    def cost(i):
+        w = workloads[i]
+        d = w["decode_len"] - 1
+        return w["batch"] * d * (2 * w["prefill_len"] + d + 1) // 2
+
+    models = {}
+    for i, w in enumerate(workloads):
+        models.setdefault(w["model_variant"], []).append(i)
+    if len({len(ids) for ids in models.values()}) != 1:
+        raise ValueError("Cost groups require the same number of workloads per model")
+    # 432 个工况、128 路时分三档，每档每个模型 48 个工况。
+    # 当前两模型网格有 288 个工况，64 路分四档，每档每个模型 36 个工况。
+    groups = [{} for _ in range(max(1, len(workloads) // n_envs))]
+    for model, ids in models.items():
+        for group, part in zip(groups, np.array_split(sorted(ids, key=cost), len(groups))):
+            group[model] = part
+    return groups
+
+
+def decode_group_indices(workloads, seed, episode, n_envs, group_by="decode"):
+    """同一次 reset 共用一批工况。各进程只按自己的环境编号取一项。"""
+    groups = sampling_groups(workloads, n_envs, group_by)
+    # 每轮独立打乱长度顺序，选择与进程完成先后无关。
+    turn, slot = divmod(episode, len(groups))
+    order = np.random.default_rng([seed, turn])
+    group = order.permutation(len(groups))[slot]
+    models = groups[group]
+
+    # 各模型内部洗牌后交错排列。72 取 64 时每 9 轮重新洗牌，每个工况恰好出现 8 次。
+    size = sum(map(len, models.values()))
+    cycle = turn // (size // gcd(size, n_envs))
+    rng = np.random.default_rng([seed, cycle, int(group), 1])
+    rows = np.stack([rng.permutation(ids) for ids in models.values()])
+    rng.shuffle(rows)
+    indices = rows.T.ravel().take(turn * n_envs + np.arange(n_envs), mode="wrap")
+    return order.permutation(indices)
 
 
 def prepare_workloads(spec):
@@ -40,8 +87,8 @@ def prepare_workloads(spec):
         raise ValueError("Serving uses a length-dependent Decode interval. Omit max_refresh_interval")
     seen = set()
     for w in spec["train"] + spec["heldout"]:
-        if w.get("model_variant") not in QWEN3:
-            raise ValueError(f"Expected a Qwen3 model from {QWEN3}")
+        if w.get("model_variant") not in (*QWEN3, *SCALE_MODELS):
+            raise ValueError("Expected Qwen3-4B/14B, Mistral Large 2 123B or Llama 3.1 405B")
         if "requests" in w:
             # 仅用于日志、负载排序和分组，不用最大值补齐输入或预留 KV。
             trace = requests(w)
@@ -69,10 +116,12 @@ def prime(forward):
 class ServingEnv(gym.Env):
     max_refresh_interval = None
     decision_unit = "prefill or decode segment"
+    interval_rule = "min(256, ceil(D/16))"
 
     def __init__(self, evaluator=None, *, variant, workloads, environment, serving, normalizations,
                  reward_normalizations, model_heads=True, evaluators=None, record_token_times=False,
-                 max_refresh_interval=None, checkpoint_episodes=False, resume_episode=None):
+                 max_refresh_interval=None, checkpoint_episodes=False, resume_episode=None, decode_group=None,
+                 group_by="decode"):
         if not model_heads or variant not in STATE_FIELDS or max_refresh_interval is not None:
             raise ValueError("Serving requires C8/C10/C22 with model heads and no max_refresh_interval")
         self.variant, self.environment, self.workloads = variant, environment, workloads
@@ -80,10 +129,15 @@ class ServingEnv(gym.Env):
         self.record_token_times = record_token_times
         self.normalizations, self.reward_normalizations = normalizations, reward_normalizations
         self.checkpoint_episodes, self.resume_episode = checkpoint_episodes, resume_episode
+        self.decode_group, self.next_episode = decode_group, 0
+        self.group_by = group_by
         self.forwards, self.initial = {}, {}
+        self.model_order = SCALE_MODELS if workloads[0]["model_variant"] in SCALE_MODELS else QWEN3
         for name in dict.fromkeys(w["model_variant"] for w in workloads):
             ev = evaluators[name] if evaluators is not None else make_evaluator(name, environment=environment)
             f = self.forwards[name] = Forward(ev)
+            if f.hw.layers_per_stage:
+                f.validate_pipeline(workloads, serving)
             self.initial[name] = prime(f) if serving.get("warm", True) else (MemoryManager(f.hw), 0)
         self.action_space = spaces.MultiBinary(len(OPERATORS))
         self.observation_space = spaces.Box(0, np.inf, (len(STATE_FIELDS[variant]) + 1,), np.float32)
@@ -108,7 +162,7 @@ class ServingEnv(gym.Env):
             state.extend(used / capacity for used, capacity in zip(self.memory.used, self.memory.capacity))
         elif self.variant == "C22":
             state.extend(self.memory.weights.residency(self.forward.shape.layer_num))
-        state.append(QWEN3.index(self.name))
+        state.append(self.model_order.index(self.name))
         return np.asarray(state, dtype=np.float32)
 
     def reset(self, *, seed=None, options=None):
@@ -116,12 +170,20 @@ class ServingEnv(gym.Env):
             state, self.resume_episode = self.resume_episode, None
             obs, info = self.reset(seed=seed, options={"workload":state["workload"]})
             self.np_random.bit_generator.state = state["rng"]
+            self.next_episode = state["next_episode"]
             for action in state["actions"]:
                 obs, _, _, _, _ = self.step(action)
             return obs, info
         super().reset(seed=seed)
-        self.workload = (options["workload"] if options and "workload" in options
-                         else self.workloads[int(self.np_random.integers(len(self.workloads)))])
+        if options and "workload" in options:
+            self.workload = options["workload"]
+        elif self.decode_group is not None:
+            group_seed, rank, n_envs = self.decode_group
+            indices = decode_group_indices(self.workloads, group_seed, self.next_episode, n_envs, self.group_by)
+            self.workload = self.workloads[indices[rank]]
+            self.next_episode += 1
+        else:
+            self.workload = self.workloads[int(self.np_random.integers(len(self.workloads)))]
         self.name = self.workload["model_variant"]
         self.forward = self.forwards[self.name]
         key = workload_key(self.workload)
@@ -143,7 +205,8 @@ class ServingEnv(gym.Env):
         return self._observation(), {"warmup_us":self.warmup_us, "workload":key}
 
     def sampling_state(self):
-        return dict(workload=self.workload, rng=self.np_random.bit_generator.state, actions=self.episode_actions)
+        return dict(workload=self.workload, rng=self.np_random.bit_generator.state,
+                    actions=self.episode_actions, next_episode=self.next_episode)
 
     @property
     def elapsed_s(self):
@@ -212,7 +275,7 @@ class ServingEnv(gym.Env):
 
         # 时间仍用整条轨迹 PD 做归一化。其余负载字段与 Het-Infer 的候选行语义一致。
         duration = self.now - start
-        self.busy = [us / duration for us in busy_us]
+        self.busy = [us / (duration * hw.stages) for us in busy_us]
         reward = -duration*1e-6 / self.reward_normalization_s
         done = not self.scheduler.pending
         info = {}
@@ -235,7 +298,7 @@ class ServingEnv(gym.Env):
                     output_tokens_per_s=sum(r["outputs"] for r in results)/self.elapsed_s,
                     warmup_s=self.warmup_us*1e-6, weight_load_B=self.traffic["weight"],
                     traffic_B=dict(self.traffic), cache_stats=dict(self.counts),
-                    peak_bytes_per_rank=self.memory.peak)
+                    peak_bytes_per_rank=self.memory.peak, stages=self.forward.hw.stages)
 
 
 def serving_baselines(evaluator, workload, serving):

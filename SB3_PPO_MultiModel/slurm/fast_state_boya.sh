@@ -23,9 +23,18 @@ export PYTHONDONTWRITEBYTECODE=1 MPLCONFIGDIR="$root/logs/mpl_$job"
 mkdir -p "$MPLCONFIGDIR"
 py="$HOME/workspace/DOPSRT_SB3_PPO/.boya-venv/bin/python"
 variant=${1:?C8 or C10}
-args=(--variant "$variant" --hardware system2_lut32 --seed 0 --n-envs 64 --hidden-size 64
+seed=${SEED:-0}
+sampling=${SAMPLING:-cost}
+hardware=${HARDWARE:-system2_lut32}
+case "$hardware" in
+    system2_lut32) grid=fast_qwen3_288 ;;
+    system2_scale) grid=fast_scale_288 ;;
+    *) echo "Unknown System 2 profile $hardware" >&2; exit 2 ;;
+esac
+n_envs=${N_ENVS:-64}
+args=(--variant "$variant" --hardware "$hardware" --seed "$seed" --sampling "$sampling" --n-envs "$n_envs" --hidden-size 64
       --ent-coef 0 --reward-baseline pd --model-heads --final-only)
-echo "$(date -Is) host=$(hostname) job=$job variant=$variant restart=${SLURM_RESTART_COUNT:-0}"
+echo "$(date -Is) host=$(hostname) job=$job variant=$variant seed=$seed sampling=$sampling n_envs=$n_envs restart=${SLURM_RESTART_COUNT:-0}"
 bash slurm/boya_scontrol.sh --version
 if [[ ${2:-} == --smoke ]]; then
     out="$root/runs/smoke_${variant}_$job"
@@ -36,16 +45,24 @@ if [[ ${2:-} == --smoke ]]; then
     exit 0
 fi
 
-out="$root/runs/$variant"
+out="$root/runs/${hardware}_${variant}_${sampling}_seed${seed}"
+if [[ $n_envs != 64 ]]; then out="${out}_n${n_envs}"; fi
 if [[ -z "${SLURM_JOB_END_TIME:-}" ]]; then
     end=$(squeue -h -j "$job" -o '%e')
     SLURM_JOB_END_TIME=$(date -d "$end" +%s)
     export SLURM_JOB_END_TIME
 fi
 rc=0
-"$py" -u -m dops_sb3.train "${args[@]}" --workloads configs/fast_qwen3_432.json \
-    --fixed-baselines "$root/fixed.json" --total-timesteps 1002240 \
-    --slurm-resume --out "$out" || rc=$?
+# 初评期间节点故障还没有恢复点，保留不完整的目录再重试。已完成训练则只重做验收和导出。
+restart=${SLURM_RESTART_COUNT:-0}
+if (( restart > 0 )) && [[ -d $out && ! -e $out/resume_next && ! -s $out/progress.csv && ! -f $out/summary.json ]]; then
+    mv -T "$out" "$out.before_initial_$restart"
+fi
+if (( restart == 0 )) || [[ ! -f $out/summary.json || -e $out/resume_next ]]; then
+    "$py" -u -m dops_sb3.train "${args[@]}" --workloads "configs/$grid.json" \
+        --fixed-baselines "$root/fixed_${hardware}.json" --total-timesteps 1002240 \
+        --slurm-resume --out "$out" || rc=$?
+fi
 if [[ $rc == 75 ]]; then
     # 只在训练端已保存优化器、采样动作和随机数状态后重排。
     echo "$(date -Is) resume=$(cat "$out/resume_next")"

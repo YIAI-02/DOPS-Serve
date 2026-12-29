@@ -87,7 +87,7 @@ def test_model_ids_and_pd_normalization(context, variant, dimension):
     options = dict(variant=variant, serving={}, environment=HARDWARE["system2_lut32"],
                    evaluators=evaluators, normalizations=normalizations, reward_normalizations=rewards)
     env = ServingEnv(workloads=workloads, **options)
-    for model_id in (2, 0, 1):
+    for model_id in (1, 0):
         obs, _ = env.reset(options={"workload": workloads[model_id]})
         assert obs.shape == (dimension,) and obs[-1] == model_id
         assert env.observation_space.contains(obs)
@@ -98,7 +98,7 @@ def test_model_ids_and_pd_normalization(context, variant, dimension):
         assert total == pytest.approx(-info["latency_s"] / 4)
         assert info["speedup"] == pytest.approx(4 / info["latency_s"])
     # 单模型评估也使用固定的全局编号，14B 不能因为排在子集首位而选到 1.8B 头。
-    subset = ServingEnv(workloads=workloads[2:], **options)
-    assert subset.reset()[0][-1] == 2
+    subset = ServingEnv(workloads=workloads[1:], **options)
+    assert subset.reset()[0][-1] == 1
     env.close()
     subset.close()

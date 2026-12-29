@@ -1,0 +1,12 @@
+{
+  "type": "mistral_large_2_2407",
+  "hidden_dim": 12288,
+  "layer_num": 88,
+  "intermediate_dim": 28672,
+  "q_head_num": 96,
+  "kv_head_num": 8,
+  "head_dim": 128,
+  "vocab_size": 32768,
+  "rotary_embedding_dim": 128,
+  "max_position_embeddings": 131072
+}

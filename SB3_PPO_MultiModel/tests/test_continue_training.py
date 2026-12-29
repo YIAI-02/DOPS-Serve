@@ -22,7 +22,7 @@ def test_completed_final_continues_optimizer_and_history(tmp_path, monkeypatch, 
     workloads = configs / "workloads.json"
     settings = {"serving": {"warm": True}, "heldout": [],
                 "train": [{"model_variant": "qwen3-4b", "prefill_len": 64, "batch": 1, "decode_len": 1},
-                          {"model_variant": "qwen3-8b", "prefill_len": 128, "batch": 4, "decode_len": 2}],
+                          {"model_variant": "qwen3-14b", "prefill_len": 128, "batch": 4, "decode_len": 2}],
                 "training_timesteps": {"C": 72}, "periodic_evaluations": 2}
     trainer.write_json(workloads, settings)
     source = tmp_path / "source"

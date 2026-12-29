@@ -22,9 +22,9 @@ from stable_baselines3.common.vec_env import SubprocVecEnv, VecMonitor
 
 from .env import SEGMENT_VARIANTS, PlacementEnv
 from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
-                        HARDWARE, QWEN3, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
+                        HARDWARE, QWEN3, SCALE_MODELS, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 from .model_head_policy import ModelHeadPolicy
-from .serving.env import STATE_FIELDS, ServingEnv, decode_interval, prepare_workloads, serving_baselines
+from .serving.env import STATE_FIELDS, ServingEnv, decode_interval, prepare_workloads, sampling_groups, serving_baselines
 
 
 def placement_env(*args, serving=None, **kwargs):
@@ -226,6 +226,7 @@ def train(args):
         raise ValueError("Model-head training requires PD reward")
     reward_assignment = (getattr(args, "reward_assignment", "operator")
                          if args.variant in ("A", "B") else "segment")
+    sampling = getattr(args, "sampling", "random")
     timed_job = getattr(args, "slurm_resume", False)
     pointer = out / "resume_next"
     resume_dir = out / pointer.read_text() if timed_job and pointer.exists() else None
@@ -250,14 +251,25 @@ def train(args):
             raise ValueError("Cannot change reward assignment while continuing or resuming; start a new run")
     workload_config = json.loads(args.workloads.read_text()) if args.workloads is not None else None
     if args.workloads is None and args.variant in STATE_FIELDS:
-        workload_config = json.loads((ROOT / "configs/fast_qwen3_432.json").read_text())
+        scale = getattr(args, "hardware", None) == "system2_scale"
+        grid = "fast_scale_288.json" if scale else "fast_qwen3_288.json"
+        workload_config = json.loads((ROOT / "configs" / grid).read_text())
         if args.smoke:
             workload_config["train"] = [
-                dict(model_variant=name, batch=4, prefill_len=128, decode_len=16) for name in QWEN3
+                dict(model_variant=name, batch=4, prefill_len=128, decode_len=16) for name in (SCALE_MODELS if scale else QWEN3)
             ]
     serving = workload_config.get("serving") if workload_config else None
+    if sampling != "random" and (serving is None or args.n_envs < 2):
+        raise ValueError("Grouped sampling requires parallel serving environments")
     if serving is not None:
         prepare_workloads(workload_config)
+        if sampling != "random" and not args.smoke:
+            groups = sampling_groups(workload_config["train"], args.n_envs, sampling)
+            if any(sum(map(len, g.values())) < args.n_envs for g in groups):
+                raise ValueError("A sampling group is smaller than n_envs. Use --sampling cost or fewer environments.")
+        if previous_path is not None and (previous_experiment.get("sampling") != sampling
+                or previous_experiment.get("decode_interval") != ServingEnv.interval_rule):
+            raise ValueError("Cannot change sampling or Decode interval when resuming")
         if args.variant not in STATE_FIELDS or not model_heads:
             raise ValueError("Use --variant C8, C10 or C22 --model-heads --reward-baseline pd with serving workloads")
     if previous_path is not None and serving is not None and previous_experiment.get("decision_unit") != ServingEnv.decision_unit:
@@ -270,6 +282,9 @@ def train(args):
         raise ValueError("Cannot change serving, warmup or scheduler settings when resuming")
     variant_name = workload_config["train"][0].get("model_variant") if workload_config else None
     environment = environment_path(getattr(args, "hardware", None), variant_name)
+    if serving is not None:
+        for w in workload_config["train"] + workload_config["heldout"]:
+            environment_path(getattr(args, "hardware", None), w["model_variant"])
     environment_config = json.loads((ROOT / environment).read_text())
     if previous_path is not None:
         if json.loads((previous_path / "environment_config.json").read_text()) != environment_config:
@@ -293,6 +308,9 @@ def train(args):
             state = pickle.load(handle)
     torch.set_num_threads(1)
     config = json.loads((ROOT / "configs/ppo.json").read_text())
+    if model_heads:
+        model_order = SCALE_MODELS if variant_name in SCALE_MODELS else (QWEN3 if variant_name in QWEN3 else MODEL_VARIANTS)
+        config["policy_kwargs"]["head_count"] = len(model_order)
     width = getattr(args, "hidden_size", None)
     if width is not None:
         config["policy_kwargs"]["net_arch"] = {"pi": [width, width], "vf": [width, width]}
@@ -370,11 +388,12 @@ def train(args):
         "episode_unit": "synchronous batch" if workload_config else "single request",
     }
     if model_heads:
-        experiment["model_id_order"] = list(QWEN3 if variant_name in QWEN3 else MODEL_VARIANTS)
+        experiment["model_id_order"] = list(model_order)
     if serving is not None:
         experiment.update(episode_unit="arrival trace", serving=serving, requested_timesteps=config["total_timesteps"],
                           evaluation_interval_steps=config["eval_freq"], decision_unit=ServingEnv.decision_unit,
-                          state_fields=STATE_FIELDS[args.variant])
+                          state_fields=STATE_FIELDS[args.variant], sampling=sampling,
+                          decode_interval=ServingEnv.interval_rule)
     elif known_decode:
         choices_per_segment = 1 if args.variant in SEGMENT_VARIANTS else len(OPERATORS)
         experiment.update(requested_timesteps=config["total_timesteps"], evaluation_interval_steps=config["eval_freq"],
@@ -447,6 +466,11 @@ def train(args):
         info_keys += ("model_variant",)
     if serving is not None:
         info_keys += ("weight_load_B", "forwards", "admission_deferrals", "prefill_decisions", "decode_decisions")
+    if state is not None and "monitor_bytes" in state:
+        with (out / "train.monitor.csv").open("r+b") as monitor:
+            monitor.truncate(state["monitor_bytes"])
+        (out / "progress.csv").write_bytes(state["progress"])
+        (out / "eval/workloads.json").write_bytes(state["history"])
     eval_env = Monitor(eval_base, str(out / "eval.monitor.csv"), info_keywords=info_keys,
                        override_existing=state is None and not continuing)
     monitor_path = str(out / "train.monitor.csv")
@@ -456,6 +480,9 @@ def train(args):
         mp.set_forkserver_preload(["stable_baselines3", "dops_sb3.env"])
         factories = ([partial(make_train_env, resume_episode=s) for s in state["episodes"]]
                      if state is not None else [make_train_env] * n_envs)
+        if sampling != "random":
+            factories = [partial(factory, decode_group=(args.seed, rank, n_envs), group_by=sampling)
+                         for rank, factory in enumerate(factories)]
         workers = SubprocVecEnv(factories, start_method="forkserver")
         train_env = VecMonitor(workers, monitor_path if state is None and not continuing else None,
                                info_keywords=info_keys)
@@ -579,8 +606,8 @@ def train(args):
     write_json(out / "summary.json", summary, compact=True)
     from .plot import plot_run
     plot_run(out)
-    if resume_dir is not None:
-        pointer.unlink()
+    if timed_job:
+        pointer.unlink(missing_ok=True)
     train_env.close()
     eval_env.close()
     print(f"Saved run: {out}", flush=True)
@@ -592,13 +619,15 @@ def main():
     parser.add_argument("--variant", choices=("A", "B", *SEGMENT_VARIANTS, "C10"), default="A")
     parser.add_argument("--hidden-size", type=int, help="Width of both hidden layers in each actor and critic")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--sampling", choices=("random", "decode", "cost"), default="random",
+                        help="Independent draws or synchronized groups by output length or estimated KV work")
     parser.add_argument("--smoke", action="store_true", help="Two short training rollouts for integration checks")
     parser.add_argument("--n-envs", type=int, default=1, help="Parallel CPU sampling environments sharing one PPO model")
     parser.add_argument("--ent-coef", type=float, help="Override the configured entropy coefficient")
     parser.add_argument("--total-timesteps", type=int, help="Override formal training budget")
     parser.add_argument("--hardware", choices=HARDWARE, help="Fast TP4 hardware (default system1_lut32)")
     parser.add_argument("--workloads", type=Path,
-                        help="C8/C10/C22 default: fast_qwen3_432.json, or three short traces with --smoke")
+                        help="C8/C10/C22 default: fast_qwen3_288.json or fast_scale_288.json, two short traces with --smoke")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
     parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
                         help="Reward denominator. Serving uses PD for both reward and elapsed time.")

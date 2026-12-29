@@ -34,7 +34,8 @@ class CostModel(CostModelComputeMixin, CostModelEstimateMixin):
         for device in ("npu", "pim"):
             if self.matmul_utilization:
                 rates = self.matmul_utilization[device]
-                if not (0 < rates["compute"] <= 1 and 0 < rates["bandwidth"] <= 1):
+                if not (0 < rates["compute"] <= 1 and 0 < rates["bandwidth"] <= 1
+                        and 0 < rates.get("decode_projection_bandwidth", rates["bandwidth"]) <= 1):
                     raise ValueError(f"Fast {device} matmul utilization must be in (0, 1]")
             if self.fast_model["launch_us"][device] < 0:
                 raise ValueError(f"Negative {device} kernel launch cost")

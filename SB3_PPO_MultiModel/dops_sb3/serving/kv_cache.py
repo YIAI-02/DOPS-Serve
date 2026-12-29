@@ -13,13 +13,30 @@ class KVCache:
         self._reserve = WeakMethod(reserve)
         self.blocks = [{}, {}]
         self.block_size = [BLOCK*ROW_BYTES//parts for parts in (npu_tp, pim_tp)]
+        # 每个 (请求, 层, K/V) 从块 0 开始连续齐全的整块数。尾块仍逐行校验。
+        self.full_prefix = [{}, {}]
+        self._pinned_prefix = {}
         self.pinned = set()
         self._order = [None, None]
         self._victims = [[], []]
         self._changed = set()
         self._serial = 0
 
+    def discard(self, side, key):
+        del self.blocks[side][key]
+        group, b = key[:3], key[3]
+        prefix = self.full_prefix[side]
+        if b < prefix.get(group, 0):
+            if b:
+                prefix[group] = b
+            else:
+                del prefix[group]
+
+    def _pinned(self, key):
+        return key in self.pinned or key[3] < self._pinned_prefix.get(key[:3], 0)
+
     def unpin(self):
+        self._pinned_prefix.clear()
         self.pinned.clear()
         for side, order in enumerate(self._order):
             if order is not None:
@@ -34,7 +51,7 @@ class KVCache:
 
     def keys(self, side, *, redundant=False):
         if not redundant:
-            yield from (k for k in list(self.blocks[side]) if k not in self.pinned)
+            yield from (k for k in list(self.blocks[side]) if not self._pinned(k))
             return
         if not self.blocks[1-side]:
             return
@@ -51,7 +68,7 @@ class KVCache:
                 i, key = heappop(heap)
                 if self._order[side][key] != i or not self._redundant(side, key):
                     continue
-                if key in self.pinned:
+                if self._pinned(key):
                     self._changed.add(key)
                 elif key not in kept:
                     kept[key] = i
@@ -95,13 +112,47 @@ class KVCache:
                 self.blocks[side][key] |= (1 << hi) - (1 << lo)
                 self._changed.add(key)
 
+    def _fill_missing(self, side, group, start, stop, tl):
+        # 只合并目标侧连续缺失的整块。遇到已驻留块即停止，避免提前锁定后续淘汰候选。
+        local, remote = self.blocks[side], self.blocks[1-side]
+        full = (1 << BLOCK) - 1
+        keys = []
+        for b in range(start, stop):
+            key = (*group, b)
+            if key in local:
+                break
+            if remote.get(key) != full:
+                raise RuntimeError(f"Missing live KV rows for {key}")
+            keys.append(key)
+        count = len(keys)
+        self._pinned_prefix[group] = max(self._pinned_prefix.get(group, 0), start + count)
+        self._reserve()(side, self.block_size[side], tl, count=count)
+        local.update(dict.fromkeys(keys, full))
+        self._changed.update(keys)
+        if self._order[side] is not None:
+            self._order[side].update(zip(keys, range(self._serial, self._serial + count)))
+            self._serial += count
+        return count
+
     def ensure(self, side, layer, kind, rows, ready, tl):
         """Coalesce missing valid rows into one scatter/gather DMA per rank and K/V."""
         missing = 0
         for row in rows:
             length = row.history + row.tokens
-            for b in range((length + BLOCK - 1)//BLOCK):
+            group = row.request_id, layer, kind
+            prefix = self.full_prefix[side].get(group, 0)
+            start = min(prefix, length//BLOCK)
+            if start:
+                # 跳过扫描的块也在本层使用，和逐块锁定一样，两侧都不能回收。
+                self._pinned_prefix[group] = max(start, self._pinned_prefix.get(group, 0))
+            b = start
+            while b * BLOCK < length:
                 key = row.request_id, layer, kind, b
+                if b < length//BLOCK and key not in self.blocks[side]:
+                    count = self._fill_missing(side, group, b, length//BLOCK, tl)
+                    missing += count * BLOCK
+                    b += count
+                    continue
                 self._block(side, key, tl)
                 want = (1 << min(BLOCK, length-b*BLOCK)) - 1
                 need = want & ~self.blocks[side][key]
@@ -111,4 +162,7 @@ class KVCache:
                     missing += need.bit_count()
                     self.blocks[side][key] |= need
                     self._changed.add(key)
+                b += 1
+            if length//BLOCK > prefix:
+                self.full_prefix[side][group] = length//BLOCK
         return tl.move(1-side, side, missing*ROW_BYTES, ready, "kv_" + kind)

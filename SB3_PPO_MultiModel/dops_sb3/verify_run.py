@@ -11,8 +11,8 @@ from stable_baselines3 import PPO
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from .env import PlacementEnv
-from .serving.env import STATE_FIELDS, ServingEnv
-from .execution import ROOT, model_shapes
+from .serving.env import STATE_FIELDS, ServingEnv, decode_group_indices
+from .execution import ROOT, model_shapes, workload_key
 from .train import evaluate_policy, evaluate_workloads, placement_env, write_json
 
 
@@ -22,6 +22,7 @@ def verify_run(out, workers=1):
     if "serving" in experiment and experiment.get("decision_unit") != ServingEnv.decision_unit:
         raise ValueError("Use the original per-forward environment to verify this run")
     if "serving" in experiment:
+        assert experiment["decode_interval"] == ServingEnv.interval_rule
         assert experiment["timeline_baseline"] == "pd"
         assert experiment["state_fields"] == list(STATE_FIELDS[experiment["variant"]])
     environment = experiment["environment"]
@@ -86,6 +87,19 @@ def verify_run(out, workers=1):
             if "serving" in experiment:
                 assert all(0 < int(r["l"]) == int(r["prefill_decisions"]) + int(r["decode_decisions"])
                            <= int(r["forwards"]) for r in monitor)
+                if experiment["sampling"] in ("decode", "cost"):
+                    n = final.n_envs
+                    assert len(monitor) % n == 0
+                    for i in range(0, len(monitor), n):
+                        batch = monitor[i:i+n]
+                        if experiment["sampling"] == "decode":
+                            assert len({r["decode_len"] for r in batch}) == 1
+                        else:
+                            grid = workloads["train"]
+                            ids = decode_group_indices(grid, experiment["seed"], i//n, n, "cost")
+                            assert [r["workload"] for r in batch] == [workload_key(grid[j]) for j in ids]
+                        if not summary["smoke"]:
+                            assert len({r["workload"] for r in batch}) == n
                 for row in restored["workloads"].values():
                     assert len(row["actions"]) == 9 * (row["prefill_decisions"] + row["decode_decisions"])
                 assert sum(int(r["batch"]) for r in monitor) == summary["complete_requests"]

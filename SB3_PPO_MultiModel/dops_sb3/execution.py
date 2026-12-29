@@ -12,15 +12,20 @@ DECODE_LENGTH = 64
 REFRESH_TOKENS = 4
 MODEL_FIELDS = ("layer_num", "hidden_dim", "intermediate_dim", "q_head_num", "kv_head_num")
 MODEL_VARIANTS = ("1.8b", "7b", "14b")
-QWEN3 = ("qwen3-4b", "qwen3-8b", "qwen3-14b")
-HARDWARE = {name: f"configs/{name}.json" for name in ("system1_lut32", "system2_lut32")}
+QWEN3 = ("qwen3-4b", "qwen3-14b")
+SCALE_MODELS = ("123b", "405b")
+HARDWARE = {name: f"configs/{name}.json" for name in ("system1_lut32", "system2_lut32", "system2_scale")}
 DEFAULT_ENV = HARDWARE["system1_lut32"]
 
 
 def environment_path(hardware=None, model_variant=None):
     # 旧三模型只能沿用原 TP2 配置，1.8B 仅有两个 KV 头。
+    if hardware == "system2_scale":
+        if model_variant not in (None, *SCALE_MODELS):
+            raise ValueError("The 8N16P profile requires Mistral Large 2 123B or Llama 3.1 405B")
+        return HARDWARE[hardware]
     if model_variant is not None and model_variant not in QWEN3:
-        raise ValueError("Use qwen3-4b, qwen3-8b or qwen3-14b for System 1/2")
+        raise ValueError("Use qwen3-4b or qwen3-14b for System 1/2")
     return DEFAULT_ENV if hardware is None else HARDWARE[hardware]
 
 
@@ -52,8 +57,16 @@ def make_evaluator(model_variant=None, *, environment=None, workload=None):
                                    model_variant=model_variant, workload=workload)
 
 
+def model_name(variant):
+    if variant == "123b":
+        return "mistral_123b"
+    if variant == "405b":
+        return "llama_405b"
+    return variant if variant in QWEN3 else f"qwen_{variant}"
+
+
 def model_shapes(workloads):
-    return {variant: json.loads((ROOT / "backend/configs" / f"{variant if variant in QWEN3 else 'qwen_' + variant}_shape.json").read_text())
+    return {variant: json.loads((ROOT / "backend/configs" / f"{model_name(variant)}_shape.json").read_text())
             for variant in dict.fromkeys(w["model_variant"] for w in workloads if "model_variant" in w)}
 
 
@@ -72,9 +85,7 @@ def workload_key(workload):
     if "decode_len" in workload:
         key = f"{key}_d{workload['decode_len']}"
     variant = workload.get("model_variant")
-    if variant in QWEN3:
-        return f"{variant}_{key}"
-    return f"qwen_{variant}_{key}" if variant else key
+    return f"{model_name(variant)}_{key}" if variant else key
 
 
 def cold_snapshot(evaluator, prompt_length=PROMPT_LENGTH, batch=1, decode_length=DECODE_LENGTH):

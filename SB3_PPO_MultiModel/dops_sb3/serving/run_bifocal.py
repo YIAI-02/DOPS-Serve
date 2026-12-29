@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..execution import QWEN3, SCALE_MODELS
 from .bifocal import dataset, simulate
 from .bifocal_reference import compare, original
 
@@ -30,7 +31,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("run",type=Path)
     p.add_argument("--system",type=int,choices=(1,2),required=True)
-    p.add_argument("--model",choices=("4b","8b","14b"),required=True)
+    p.add_argument("--model",choices=[m.removeprefix("qwen3-") for m in (*QWEN3, *SCALE_MODELS)],required=True)
     p.add_argument("--case",type=int,nargs=3,metavar=("BS","P","D"),required=True)
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pd",action="store_true")
@@ -40,9 +41,11 @@ def main():
     p.add_argument("--csv",type=Path)
     p.add_argument("--forward",type=int,help="只导出指定 forward，从 0 开始")
     p.add_argument("--check",nargs="+",type=int,help="调用原版 Python 调度器比对指定 forward")
-    p.add_argument("--engine",default="verified")
+    p.add_argument("--engine",default="native")
     args = p.parse_args()
     case = args.system,args.model,*args.case
+    if args.model in SCALE_MODELS and args.system != 2:
+        p.error("123B and 405B use the System 2 scale profile")
     if args.check and not args.params:
         p.error("--check 需要 --params")
     if args.saved:
@@ -54,7 +57,7 @@ def main():
         knobs = {}
         config = args.original or args.params
         if config:
-            key = f"system{args.system}_lut32_{args.model}"
+            key = f"system2_scale_{args.model}" if args.model in SCALE_MODELS else f"system{args.system}_lut32_{args.model}"
             knobs = json.loads(config.read_text())[key]["Bifocal"]
         if args.check:
             print("matched",compare(args.run,case,knobs,args.check,engine=args.engine))

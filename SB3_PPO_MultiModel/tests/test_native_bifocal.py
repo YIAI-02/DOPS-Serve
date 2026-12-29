@@ -23,6 +23,7 @@ PARAMS = {"h":3,"gamma":0.4,"rank_first_decode":True,"lambda":0,"eta":0,
 @pytest.fixture(scope="module")
 def folder(tmp_path_factory):
     root = tmp_path_factory.mktemp("dag")
+    (root/"system2_lut32.json").write_bytes((Path(__file__).parent/"fixtures/simulator_tp4.json").read_bytes())
     out = root / "input"
     out.mkdir()
     src = Path(inp.__file__).with_name("bifocal_kernel.c")
@@ -64,7 +65,7 @@ def test_original_per_node(folder,system):
 @pytest.mark.parametrize("params",[{},PARAMS])
 def test_rank_memory_against_python(folder,params):
     # 四个 rank 各有 NPU 与 PIM 的 KV、权重和工作区，用现有管理器逐节点回放。
-    f = Forward(make_evaluator("qwen3-4b",environment=HARDWARE["system2_lut32"]))
+    f = Forward(make_evaluator("qwen3-4b",environment="tests/fixtures/simulator_tp4.json"))
     case = (2,"4b",1,128,2)
     meta,_,_,nodes,tab = dataset(folder,2,"4b")
     original = meta["capacity"]
@@ -132,7 +133,7 @@ def test_rank_memory_against_python(folder,params):
 def test_partial_warm_system2(tmp_path, folder):
     # 每张 NPU 只有 4 GiB，14B 的单个 TP 分片无法全部驻留。PIM 容量保持不变。
     from dops_sb3.execution import ROOT
-    spec = json.loads((ROOT / HARDWARE["system2_lut32"]).read_text())
+    spec = json.loads((ROOT / "tests/fixtures/simulator_tp4.json").read_text())
     for device in spec["hardware"]["devices"]:
         if device["type"] == "npu":
             device.update(mem_capacity_GB=4, mem_bw_GBs=240.64)

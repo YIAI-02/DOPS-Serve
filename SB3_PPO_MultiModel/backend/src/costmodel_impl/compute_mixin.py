@@ -31,7 +31,10 @@ def _decode_lut_s(lut, node, dev, batch, seq_len):
         kv = node.attrs.get("kv_len", seq_len)
         grid = table["all"] if "all" in table else table["aligned" if kv % 128 == 0 else "other"]
         rows = grid[str(node.attrs["q_heads"])]
-        if batch in batches:
+        if len(rows) == 1:
+            # 逐请求 Softmax 的新表只有 BS1。固定图的整批调用逐请求累加。
+            value = batch * _interp(grid["kv"], rows[0], kv)
+        elif batch in batches:
             value = _interp(grid["kv"], rows[batches.index(batch)], kv)
         else:
             value = _interp(batches, [_interp(grid["kv"], row, kv) for row in rows], batch)
@@ -64,7 +67,11 @@ class CostModelComputeMixin:
         # 分设备校准仅作用于矩阵乘的本地读写和算力，独立的 KV 写入、权重加载等沿用原路径。
         if op in _MATMUL_OPS and dev.type in self.matmul_utilization:
             rates = self.matmul_utilization[dev.type]
-            memory = (rd + wr) / (dev.mem_bw_GBs * 2**30 * rates["bandwidth"])
+            bandwidth = rates["bandwidth"]
+            # Decode 单独校准 NPU 权重投影和输出头，QK、SV 保留注意力原有带宽。
+            if dev.type == "npu" and phase == "decode" and op not in ("QK", "SV"):
+                bandwidth = rates.get("decode_projection_bandwidth", bandwidth)
+            memory = (rd + wr) / (dev.mem_bw_GBs * 2**30 * bandwidth)
             compute = flops / (dev.tflops * 1e12 * rates["compute"])
             return memory, compute, launch
 

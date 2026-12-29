@@ -1,0 +1,441 @@
+{
+  "model_family": "llama",
+  "model_variant": "405b",
+  "dtype": "fp16",
+  "batch": 4,
+  "prefill_len": 128,
+  "decode_len": 16,
+  "tp_qkv": 4,
+  "tp_ffn": 4,
+  "kv_block_tokens": 16,
+  "fast_model": {
+    "utilization": 0.9,
+    "matmul_utilization": {
+      "npu": {
+        "compute": 0.8,
+        "bandwidth": 0.9,
+        "decode_projection_bandwidth": 0.8
+      },
+      "pim": {
+        "compute": 0.5,
+        "bandwidth": 0.9
+      }
+    },
+    "launch_us": {
+      "npu": 1,
+      "pim": 10
+    },
+    "decode_lut": {
+      "unit": "cycles",
+      "batch": [
+        1,
+        4,
+        8,
+        16
+      ],
+      "npu": {
+        "source": "PyTorchSim 1068 MHz, 204.032 GB/s",
+        "LN": {
+          "16384": [
+            2500,
+            3826,
+            5056,
+            24023
+          ],
+          "12288": [
+            2341,
+            3201,
+            4300,
+            15093
+          ]
+        },
+        "SWIGLU": {
+          "13312": [
+            2292,
+            3561,
+            4719,
+            8655
+          ],
+          "7168": [
+            2047,
+            3020,
+            3680,
+            5065
+          ]
+        },
+        "SOFTMAX": {
+          "all": {
+            "kv": [
+              129,
+              256,
+              513,
+              1024,
+              2049,
+              4096,
+              4097,
+              8192
+            ],
+            "32": [
+              [
+                3043,
+                2896,
+                4374,
+                4154,
+                9463,
+                8755,
+                34453,
+                38641
+              ]
+            ],
+            "24": [
+              [
+                3079,
+                2967,
+                4323,
+                4174,
+                8922,
+                8457,
+                35162,
+                40952
+              ]
+            ]
+          }
+        }
+      },
+      "pim": {
+        "source": "ATLAS 300 MHz, 8 lanes, 153.6 GB/s. Softmax uses one request at a time.",
+        "LN": {
+          "16384": [
+            10504,
+            41608,
+            83144,
+            166166
+          ],
+          "12288": [
+            7946,
+            31242,
+            62346,
+            124626
+          ]
+        },
+        "SWIGLU": {
+          "13312": [
+            8572,
+            34038,
+            67980,
+            135766
+          ],
+          "7168": [
+            4624,
+            18314,
+            36554,
+            73106
+          ]
+        },
+        "SOFTMAX": {
+          "all": {
+            "kv": [
+              129,
+              255,
+              256,
+              257,
+              384,
+              511,
+              512,
+              513,
+              640,
+              1023,
+              1024,
+              1025,
+              1152,
+              2047,
+              2048,
+              2049,
+              2176,
+              4095,
+              4096,
+              4097,
+              4224,
+              8191,
+              8192
+            ],
+            "32": [
+              [
+                3256,
+                6266,
+                6276,
+                6352,
+                9354,
+                12400,
+                12424,
+                12452,
+                15624,
+                24870,
+                24840,
+                24868,
+                28040,
+                49694,
+                49672,
+                49746,
+                52872,
+                99358,
+                99382,
+                99428,
+                102610,
+                198718,
+                198788
+              ]
+            ],
+            "24": [
+              [
+                2466,
+                4734,
+                4752,
+                4770,
+                7056,
+                9342,
+                9360,
+                9378,
+                11658,
+                18680,
+                18698,
+                18716,
+                21002,
+                37240,
+                37258,
+                37280,
+                39690,
+                74488,
+                74506,
+                74528,
+                76938,
+                149056,
+                149074
+              ]
+            ]
+          }
+        }
+      }
+    },
+    "serving_cycles": {
+      "source": "TP4 logical shards, PyTorchSim 1068 MHz and ATLAS 1024 MAC, 8 vector lanes at 300 MHz. Matrices use the calibrated System 1 roofline. Llama and Mistral Q/K use RoPE only, without Q/K RMSNorm.",
+      "tokens": [
+        4,
+        128
+      ],
+      "16384": {
+        "npu": {
+          "Q_norm_rope": [
+            2247,
+            18175
+          ],
+          "K_norm_rope": [
+            1892,
+            2793
+          ],
+          "LN": [
+            3826,
+            362371
+          ],
+          "Add": [
+            3759,
+            69926
+          ],
+          "SwiGLU": [
+            3561,
+            57678
+          ],
+          "Reduce": [
+            3302,
+            53304
+          ]
+        },
+        "pim": {
+          "Q_norm_rope": [
+            12552,
+            397564
+          ],
+          "K_norm_rope": [
+            872,
+            25156
+          ],
+          "LN": [
+            41608,
+            1313033
+          ],
+          "Add": [
+            8968,
+            266560
+          ],
+          "SwiGLU": [
+            34038,
+            1069184
+          ],
+          "Reduce": [
+            6774,
+            200254
+          ]
+        }
+      },
+      "12288": {
+        "npu": {
+          "Q_norm_rope": [
+            2160,
+            13890
+          ],
+          "K_norm_rope": [
+            1892,
+            2793
+          ],
+          "LN": [
+            3201,
+            103664
+          ],
+          "Add": [
+            3302,
+            53304
+          ],
+          "SwiGLU": [
+            3020,
+            32339
+          ],
+          "Reduce": [
+            3046,
+            40343
+          ]
+        },
+        "pim": {
+          "Q_norm_rope": [
+            9482,
+            298618
+          ],
+          "K_norm_rope": [
+            880,
+            25098
+          ],
+          "LN": [
+            31242,
+            985304
+          ],
+          "Add": [
+            6730,
+            200188
+          ],
+          "SwiGLU": [
+            18314,
+            577284
+          ],
+          "Reduce": [
+            5130,
+            150864
+          ]
+        }
+      }
+    },
+    "attention_per_request": true,
+    "system1_profile": true
+  },
+  "npu_backend": "fast",
+  "pim_fast_mode": true,
+  "weight_source": "host",
+  "weight_format": "ND",
+  "weight_load_compute_overlap_ratio": 1.0,
+  "pim_weight_load_overlap_ratio": 0.5,
+  "dump_graph": false,
+  "simulation_log_file": "/dev/null",
+  "hardware": {
+    "topology": "switch",
+    "bandwidth_unit": "GB/s",
+    "link_bw_GBs": 128,
+    "link_defaults": {
+      "latency_us": 1,
+      "flit_size_B": 0
+    },
+    "runtime_capacity_ratio": 1.0,
+    "devices": [
+      {
+        "name": "CPU0",
+        "type": "cpu",
+        "tflops": 0.001,
+        "mem_bw_GBs": 32768,
+        "mem_capacity_GB": 8192
+      },
+      {
+        "name": "PyTorchSim_NPU0",
+        "type": "npu",
+        "tflops": 70,
+        "mem_bw_GBs": 204,
+        "mem_capacity_GB": 128,
+        "freq_ghz": 1.068,
+        "arch": "PyTorchSim_310P3"
+      },
+      {
+        "name": "PyTorchSim_NPU1",
+        "type": "npu",
+        "tflops": 70,
+        "mem_bw_GBs": 204,
+        "mem_capacity_GB": 128,
+        "freq_ghz": 1.068,
+        "arch": "PyTorchSim_310P3"
+      },
+      {
+        "name": "PIM0",
+        "type": "pim",
+        "arch": "ATLAS_MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 64,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 68719476736
+        }
+      },
+      {
+        "name": "PIM1",
+        "type": "pim",
+        "arch": "ATLAS_MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 64,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 68719476736
+        }
+      },
+      {
+        "name": "PIM2",
+        "type": "pim",
+        "arch": "ATLAS_MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 64,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 68719476736
+        }
+      },
+      {
+        "name": "PIM3",
+        "type": "pim",
+        "arch": "ATLAS_MPW",
+        "pim_type": "accel",
+        "tflops": 0.6144,
+        "mem_bw_GBs": 153.6,
+        "mem_capacity_GB": 64,
+        "freq_ghz": 0.3,
+        "pim_memory": {
+          "capacity_bytes": 68719476736
+        }
+      }
+    ],
+    "shared_pim_port": true
+  },
+  "pin_tp_shards": true,
+  "qk_sv_same_device": false,
+  "pipeline": {
+    "stages": 4
+  }
+}

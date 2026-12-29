@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 
-from ..execution import HARDWARE, QWEN3, ROOT, make_evaluator
+from ..execution import HARDWARE, QWEN3, SCALE_MODELS, ROOT, make_evaluator
 from .forward import Forward
 from .request_scheduler import Request, RequestScheduler, Row
 
@@ -20,7 +20,7 @@ COLUMNS = OPS + TAIL
 
 
 def traces(out):
-    spec = json.loads((ROOT / "configs/fast_qwen3_432.json").read_text())["serving"]
+    spec = json.loads((ROOT / "configs/fast_qwen3_288.json").read_text())["serving"]
     if not spec.pop("warm"):
         raise ValueError("Bifocal requires warm serving")
     shapes, steps, cases = {}, [], []
@@ -118,30 +118,72 @@ def profile(f, dec, group, previous):
     return tab
 
 
-def hardware_file(run, system):
+def hardware_file(run, system, model=None):
     # 硬件敏感性实验独立存放配置，生成计时表和 Python 原版核对使用同一份。
-    name = f"system{system}_lut32"
+    if model in SCALE_MODELS and system != 2:
+        raise ValueError("123B and 405B use the System 2 scale profile")
+    name = "system2_scale" if model in SCALE_MODELS else f"system{system}_lut32"
     local = Path(run).resolve() / f"{name}.json"
     return local if local.is_file() else HARDWARE[name]
 
 
 def prepare(job):
     out, system, model, shapes = job
-    ev = make_evaluator(model, environment=hardware_file(out.parent,system))
+    ev = make_evaluator(model, environment=hardware_file(out.parent,system,model))
     f = Forward(ev)
     ids, nodes = graph(ev)
     hw = f.hw
-    name = out / f"s{system}_{model[6:]}"
+    name = out / f"s{system}_{model.removeprefix('qwen3-')}"
     meta = dict(layers=f.shape.layer_num, hidden=f.shape.dim, heads=f.shape.n_heads,
                 npu_tp=hw.npu_tp, capacity=[hw.npu_bytes, hw.pim_bytes],
                 link=hw.bandwidth, launch=hw.launch, pim_read_us_B=1e6*f.cost.pim_read_time(1<<20, f.devices[1])/(1<<20),
                 devices=list(hw.npus)+[None]*(4-len(hw.npus))+list(hw.pims)+["COMM"], ids=ids)
-    name.with_suffix(".json").write_text(json.dumps(meta))
+    if model in SCALE_MODELS:
+        meta["qk_norm"] = False
     np.save(str(name)+"_nodes.npy", nodes)
     previous = {}
     tab = np.stack([profile(f, dec, group, previous) for dec, group in shapes])
+    if model in SCALE_MODELS:
+        stage_budget(meta, ev.config, nodes, tab, json.loads((out/"cases.json").read_text()), f.shape.vocab_size)
+    name.with_suffix(".json").write_text(json.dumps(meta))
     np.save(name, tab)
     print(name, len(ids), len(tab), flush=True)
+
+
+def stage_budget(meta, cfg, nodes, table, cases, vocab):
+    """单批顺序过段。证明每段双侧均能保留全部权重和最大 KV，禁止跨段借容量。"""
+    from math import ceil
+    pp = cfg["pipeline"]
+    width, stages = pp["layers_per_stage"], pp["stages"]
+    layers = meta["layers"]
+    assert stages == ceil(layers / width) and meta["npu_tp"] in (1, 2)
+    slots = max(b * ceil((p+d)/16)*16 for b,p,d,_,_ in cases)
+    bounds = []
+    for stage in range(stages):
+        start, stop = stage*width, min(layers, (stage+1)*width)
+        layer = nodes[:,2]
+        shard = nodes[:,3]
+        weights = nodes[:,4].astype(np.int64)
+        here = (layer >= start) & (layer < stop)
+        if stop == layers:
+            here |= (layer == layers)
+        embed = 2*vocab*meta["hidden"] if stage == 0 else 0
+        kv = slots * (stop-start) * 2 * 2 * 8 * 128
+        for side, ranks in enumerate((meta["npu_tp"], 4)):
+            # PIM 按分片存储，未分片的 Norm 在每个设备上驻留。
+            size = int(max(weights[here & ((shard % ranks == r) | (shard == -1))].sum()
+                           for r in range(ranks)))
+            arena = int(table[:, -8:].reshape(-1,2,4)[:,side].max())
+            total = size + embed//ranks + kv//ranks + arena
+            limit = meta["capacity"][side]
+            if total > limit:
+                raise ValueError((stage,side,total,limit))
+            bounds.append(dict(stage=stage,side=side,weights=size,embedding=embed//ranks,
+                               kv=kv//ranks,arena=arena,bound=total,capacity=limit))
+    # 无跨段交错、无驱逐时，可复用每组的局部设备时钟，按 layer 区分全部缓存键。
+    meta.update(stage_bounds=bounds, layers_per_stage=width, stages=stages,
+                capacity=[n*stages for n in meta["capacity"]])
+
 
 
 if __name__ == "__main__":
@@ -149,5 +191,7 @@ if __name__ == "__main__":
     out.mkdir()
     shapes = traces(out)
     print(len(shapes), flush=True)
-    with ProcessPoolExecutor(6) as pool:
-        list(pool.map(prepare, [(out, s, m, shapes) for s, m in product((1, 2), QWEN3)]))
+    jobs = [(out, s, m, shapes) for s, m in product((1, 2), QWEN3)]
+    jobs.extend((out, 2, m, shapes) for m in SCALE_MODELS)
+    with ProcessPoolExecutor(7) as pool:
+        list(pool.map(prepare, jobs))

@@ -40,6 +40,9 @@ def test_model_head_resume_matches_uninterrupted(tmp_path, monkeypatch, variant,
                            continue_from=None, recover_checkpoint=None, final_only=True)
     trainer.train(args)
     full = PPO.load(args.out / "last_model.zip", device="cpu")
+    assert (args.out / "resume_a/sampling.pkl").is_file()
+    assert (args.out / "resume_b/sampling.pkl").is_file()
+    assert not (args.out / "resume_next").exists()
     original_check = RequeueAtDeadline._check
 
     def stop_after_update(callback):
@@ -52,6 +55,11 @@ def test_model_head_resume_matches_uninterrupted(tmp_path, monkeypatch, variant,
     with pytest.raises(SystemExit) as stopped:
         trainer.train(args)
     assert stopped.value.code == 75
+    # 模拟已进入下一轮后节点故障，丢弃上次完整更新之后的部分记录。
+    with (args.out / "train.monitor.csv").open("a") as handle:
+        handle.write("incomplete\n")
+    (args.out / "progress.csv").write_text("incomplete\n")
+    (args.out / "eval/workloads.json").write_text("incomplete")
     monkeypatch.setattr(RequeueAtDeadline, "_check", original_check)
     trainer.train(args)
     verify_run(args.out, workers=min(n_envs, 3))

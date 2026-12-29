@@ -15,7 +15,7 @@ class Result(ct.Structure):
     _fields_ = [(k, ct.c_double) for k in ("total","prefill","decode","first","finish")] + [
         ("traffic",ct.c_int64*6), ("peak",ct.c_int64*8),
         *[(k,ct.c_int64) for k in ("evict","wt_evict","miss","forwards","scores","commits")],
-        ("choices",ct.c_int64*(2*19*2))]
+        ("choices",ct.c_int64*(2*19*2)), ("pipeline",ct.c_int64)]
 
 
 @lru_cache
@@ -55,9 +55,15 @@ def simulate(directory, case, params, *, engine="native", record=None, reference
     if params:
         assert params["eta"] == params["lambda"] == 0 and 1 <= params["h"] <= 6
     machine = np.array([meta["layers"],meta["hidden"],meta["npu_tp"],*meta["capacity"],
-                        meta["link"],meta["launch"]], dtype=np.int64)
+                        meta["link"],meta["launch"],meta.get("qk_norm", True),
+                        meta.get("layers_per_stage", 0)], dtype=np.int64)
+    # 输入嵌入不在计算图中。先预留常驻容量，统计峰值时再计入。
+    embedding = [0, 0]
+    for bound in meta.get("stage_bounds", ()):
+        embedding[bound["side"]] += bound["embedding"]
+    machine[3:5] -= embedding
     r = Result()
-    plan = np.empty((n,len(nodes)), dtype=np.uint16) if record is not None else None
+    plan = np.empty((n,len(nodes)), dtype=np.uint32) if record is not None else None
     lib.init(machine.ctypes.data,meta["pim_read_us_B"],nodes.ctypes.data,len(nodes),b,p+d,ct.byref(r))
     if reference is not None:
         reference(lib,meta,steps[i:i+n],nodes,table,params,plan)
@@ -66,13 +72,19 @@ def simulate(directory, case, params, *, engine="native", record=None, reference
                 plan.ctypes.data if plan is not None else None)
     lib.release()
     assert r.forwards==n and r.commits==n*len(nodes)
-    assert all(r.peak[d] <= meta["capacity"][d//4] for d in range(8))
+    for d in (*range(meta["npu_tp"]), *range(4,8)):
+        r.peak[d] += embedding[d//4]
+        assert r.peak[d] <= meta["capacity"][d//4]
+    if meta.get("layers_per_stage"):
+        hops = (meta["layers"]-1)//meta["layers_per_stage"]
+        assert r.pipeline == hops*2*meta["hidden"]*int(steps[i:i+n,3].sum())
+        assert not (r.miss or r.evict or r.wt_evict)
     if record is not None:
         np.save(record, plan)
     counts = np.ctypeslib.as_array(r.choices).reshape(2,len(OPS),2)
     return dict(case=case,params=params,latency_s=r.total*1e-6,prefill_s=r.prefill*1e-6,
                 decode_s=r.decode*1e-6,ttft_s=r.first/b*1e-6,e2e_s=r.finish/b*1e-6,
-                weight_B=r.traffic[0],kv_B=r.traffic[1]+r.traffic[2],activation_B=r.traffic[3],
+                pipeline_B=r.pipeline,weight_B=r.traffic[0],kv_B=r.traffic[1]+r.traffic[2],activation_B=r.traffic[3],
                 score_B=r.traffic[4],reduce_B=r.traffic[5],peaks=list(r.peak),kv_evict=r.evict,
                 weight_evict=r.wt_evict,weight_miss=r.miss,forwards=r.forwards,scores=r.scores,
                 commits=r.commits,op_counts=counts.tolist(),wall_s=time.monotonic()-start)

@@ -9,7 +9,7 @@ typedef int64_t I;
 typedef uint64_t U;
 enum { LN, Q, K, V, QK, SM, SV, O, ADD, LN2, W3, W1, SWIGLU, W2, HEAD,
        KW, VW, AR_O, AR_F };
-enum { HOST=8, MAXN=2400, MAXW=2500, NC=27, MAXH=6, BLOCK=16, ROW=512 };
+enum { HOST=8, MAXN=7400, MAXW=7700, NC=27, MAXH=6, BLOCK=16, ROW=512 };
 enum { WEIGHT, COPY_K, COPY_V, ACT, SCORE, REDUCE };
 typedef struct { int rid, tok, h; } Row;
 typedef struct { int idx,n,dec,tok,out,finished; Row rows[16]; } Step;
@@ -17,21 +17,22 @@ typedef struct { double us[2][NC],read[NC],write[NC],ws[2][4]; } Cost;
 typedef struct { int op,col,layer,shard,weight,np,pred[4],ns,succ[12]; } Node;
 typedef struct {
     double total,prefill,decode,first,finish;
-    I bytes[6],peak[8],evict,wt_evict,miss,forwards,scores,commits,choices[2][19][2];
+    I bytes[6],peak[8],evict,wt_evict,miss,forwards,scores,commits,choices[2][19][2],pipeline;
 } Result;
 typedef struct {
     double done, available, tx, rx;
 } Device;
 static Result *R;
 static Device dev[9];
-static int L,H,nn,ntp,batch,nslot,npage;
+static int L,H,nn,ntp,batch,nslot,npage,qk_norm;
+static int boundary[MAXN];
 static I capacity[8],used[8],ws[8];
 static double BW,launch,pim_read,now,fence,tail;
 static const Node *dag;
 static const Step *step;
 static const Cost *cost;
 static inline double mx(double a,double b) { return a>b?a:b; }
-static inline int npu(int shard) { return ntp==1?0:shard; }
+static inline int npu(int shard) { return shard%ntp; }
 static inline int peer(int shard,int d) { return d<4?4+shard:npu(shard); }
 static inline int valid(int d) { return d<ntp||d>=4; }
 static inline double dma(I size) { return launch + size/BW; }
@@ -61,7 +62,7 @@ static inline void tail_w(Weight *w,int id) {
 }
 /* 16 行一页。按分片记录有效行，NPU1 的四个逻辑分片共享同一个容量和 LRU。
    可回收副本按插入顺序选择。位图避免每次准入遍历数十万页。 */
-typedef struct { U *level[4]; int *ids,tail,limit; } Order;
+typedef struct { U *level[5]; int *ids,tail,limit; } Order;
 typedef struct { int pos[2],pin; uint16_t mask[2]; } Page;
 typedef struct { int full[2],rows[2],epoch,upto,device[2]; } Stream;
 static Order order[8];
@@ -69,7 +70,7 @@ static Page *pages;
 static Stream *streams;
 static int epoch,nskip,*skip;
 static inline void mark(Order *o,int pos){
- for(int i=0;i<4;i++){
+ for(int i=0;i<5;i++){
   int j=pos>>6;
   U was=o->level[i][j];o->level[i][j]=was|((U)1<<(pos&63));
   if(was)break;
@@ -77,7 +78,7 @@ static inline void mark(Order *o,int pos){
  }
 }
 static inline void clear(Order *o,int pos){
- for(int i=0;i<4;i++){
+ for(int i=0;i<5;i++){
   int j=pos>>6;
   U was=o->level[i][j];if(!(was&((U)1<<(pos&63))))return;
   o->level[i][j]=was&~((U)1<<(pos&63));
@@ -86,9 +87,9 @@ static inline void clear(Order *o,int pos){
  }
 }
 static inline int next_victim(Order *o){
- if(!o->level[3][0])return -1;
+ if(!o->level[4][0])return -1;
  int j=0;
- for(int i=3;i>=0;i--)j=j*64+__builtin_ctzll(o->level[i][j]);
+ for(int i=4;i>=0;i--)j=j*64+__builtin_ctzll(o->level[i][j]);
  return j;
 }
 
@@ -247,7 +248,7 @@ typedef struct {
 } State;
 static State state[MAXN];
 static int ready[MAXN],nr,submitted;
-static uint16_t *trace;
+static uint32_t *trace;
 static int ndev[MAXN],allowed[MAXN][8];
 static inline int bookkeeping(int op) { return op==KW || op==VW; }
 static inline int normid(const Node *n) { return nn+2*n->layer+(n->op==K); }
@@ -256,7 +257,7 @@ static inline double service(int id,int d) {
     double us=cost->us[d/4][n->col];
     if (!n->weight || !us) return us;
     if (wt[d][id].prev<0) us+=dma(wt[d][id].size);
-    if ((n->op==Q || n->op==K) && wt[d][normid(n)].prev<0) us+=dma(wt[d][normid(n)].size);
+    if (qk_norm && (n->op==Q || n->op==K) && wt[d][normid(n)].prev<0) us+=dma(wt[d][normid(n)].size);
     return us;
 }
 static inline int inactive(const Node *n) { return n->col>=19 && !step->out; }
@@ -349,7 +350,7 @@ static inline double execute(int id,int d,int commit) {
         dev[d].available=t;
         tail=mx(tail,t);
     }
-    if (op==Q || op==K) {
+    if (qk_norm && (op==Q || op==K)) {
         int z=normid(n);
         if (commit?weight(d,z):wt[d][z].prev<0) t=transfer(HOST,d,wt[d][z].size,t,WEIGHT,commit);
     }
@@ -363,6 +364,11 @@ static inline double submit(int id,int d) {
     assert(v->remaining==0);
     if (bookkeeping(n->op)) d=state[n->pred[0]].where;
     double t=execute(id,d,1);
+    if (boundary[id]) {
+        I size=2LL*H*step->tok;
+        t+=dma(size);
+        R->pipeline+=size;
+    }
     if (d!=HOST) {
         v->where=d;
         v->mask=1<<d;
@@ -381,7 +387,7 @@ static inline double submit(int id,int d) {
     }
     return t;
 }
-static void start_step(const Cost *table,const Step *rows,uint16_t *record) {
+static void start_step(const Cost *table,const Step *rows,uint32_t *record) {
     step=rows;
     cost=table+step->idx;
     trace=record;
@@ -422,7 +428,8 @@ static void warm(int d,int id,I size) {
 /* 两侧各一次最小请求并释放 KV 后，六个平台/模型组合都能保留所有分片。 */
 void init(const I *meta, double read_us, const Node *nodes, int count, int B, int length, Result *result) {
     L=meta[0]; H=meta[1]; ntp=meta[2]; BW=meta[5]*1000; launch=meta[6]; pim_read=read_us;
-    dag=nodes; nn=count; batch=B;
+    dag=nodes; nn=count; batch=B; qk_norm=meta[7];
+    int group=meta[8];
     assert(nn<=MAXN && nn+2*L<=MAXW && batch<=16);
     nslot=(length+BLOCK-1)/BLOCK;
     npage=8*L*batch*nslot;
@@ -448,7 +455,7 @@ void init(const I *meta, double read_us, const Node *nodes, int count, int B, in
         o->limit=3*npage/(d<4?ntp:4)+64;
         o->ids=malloc(o->limit*sizeof(int));
         int n=o->limit;
-        for (int i=0;i<4;i++) {
+        for (int i=0;i<5;i++) {
             n=(n+63)/64;
             o->level[i]=calloc(n,sizeof(U));
         }
@@ -456,6 +463,12 @@ void init(const I *meta, double read_us, const Node *nodes, int count, int B, in
     }
     for (int i=0;i<nn;i++) {
         const Node *n=dag+i;
+        /* 单批串行过段。只有跨段的残差出口发送一次，下一段从同一局部 rank 接收。 */
+        boundary[i]=0;
+        if (group && n->op==ADD && (n->layer+1)%group==0 && n->layer+1<L) {
+            for (int k=0;k<n->ns;k++)
+                if (dag[n->succ[k]].layer==n->layer+1) boundary[i]=1;
+        }
         ndev[i]=0;
         if (n->op>=AR_O) {
             allowed[i][ndev[i]++]=HOST;
@@ -466,7 +479,7 @@ void init(const I *meta, double read_us, const Node *nodes, int count, int B, in
             if (n->shard>=0 && d!=npu(n->shard) && d!=4+n->shard) continue;
             allowed[i][ndev[i]++]=d;
             if (n->weight) {
-                int norm=n->op==Q || n->op==K;
+                int norm=qk_norm && (n->op==Q || n->op==K);
                 warm(d,i,n->weight-(norm?512:0));
                 if (norm && wt[d][normid(n)].prev<0) warm(d,normid(n),512);
             }
@@ -499,7 +512,7 @@ void release(void) {
         I total=0;
         for (int k=0;k<MAXW;k++) if (wt[d][k].prev>=0) total+=wt[d][k].size;
         assert(used[d]==total);
-        for (int i=0;i<4;i++) free(order[d].level[i]);
+        for (int i=0;i<5;i++) free(order[d].level[i]);
         free(order[d].ids);
     }
     free(pages); free(streams); free(skip);
@@ -520,7 +533,7 @@ static inline int destinations(int i) {
     const Node *n=dag+i;
     if (n->op>=AR_O) return 0;
     if (bookkeeping(n->op)) return 1<<(4+n->shard);
-    if (n->shard<0) return ntp==1?241:255;
+    if (n->shard<0) return 240 | ((1<<ntp)-1);
     return (1<<npu(n->shard))|(1<<(4+n->shard));
 }
 static void upward(void) {
@@ -673,7 +686,7 @@ static void schedule(void) {
     }
 }
 /* Python 原版 BifocalScheduler.schedule 可直接调用同一试排和提交接口。 */
-void begin(const Cost *table,const Step *rows,uint16_t *record) {
+void begin(const Cost *table,const Step *rows,uint32_t *record) {
     rank_queue=0;
     start_step(table,rows,record);
 }
@@ -682,7 +695,7 @@ double event(int i,int d,int commit) { return commit?submit(i,d):execute(i,d,0);
 double price(int i,int d) { return service(i,d); }
 double clock_us(int d) { return dev[d].available; }
 double rank_us(int i) { if (!i) upward(); return state[i].rank*1e6; }
-void run(const Cost *table,const Step *steps,int count,const double *cfg,const double *randoms,uint16_t *records) {
+void run(const Cost *table,const Step *steps,int count,const double *cfg,const double *randoms,uint32_t *records) {
     depth=(int)cfg[0]; gamma_=cfg[1]; rank_first=cfg[4];
     assert(depth<=MAXH);
     rng=randoms;

@@ -6,12 +6,12 @@ from pathlib import Path
 import gymnasium as gym
 from stable_baselines3 import PPO
 
-from ..execution import QWEN3
+from ..execution import QWEN3, SCALE_MODELS
 
 
 def export_head(model, name, path):
     policy = model.policy
-    head = QWEN3.index(name)
+    head = (SCALE_MODELS if name in SCALE_MODELS else QWEN3).index(name)
     # SB3 用这两个空间构造标准策略。训练时的最后一维模型编号只用于选头。
     env = gym.Env()
     space = model.observation_space
@@ -32,8 +32,8 @@ def main():
     args = parser.parse_args()
     exp = json.loads((args.run / "experiment.json").read_text())
     if ("serving" not in exp or exp["timeline_baseline"] not in (None, "pd")
-            or exp["model_id_order"] != list(QWEN3)):
-        raise ValueError("Expected a Qwen3 serving run with a supported time reference")
+            or exp["model_id_order"] not in (list(QWEN3), list(SCALE_MODELS))):
+        raise ValueError("Expected the current matched or scale model order and supported time reference")
     workloads = json.loads((args.run / "workloads.json").read_text())
     model = PPO.load(args.run / args.checkpoint, device="cpu")
     out = args.run / "hetinfer" / Path(args.checkpoint).stem

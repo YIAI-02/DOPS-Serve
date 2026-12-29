@@ -4,7 +4,7 @@ import json
 import multiprocessing as mp
 from pathlib import Path
 
-from .execution import HARDWARE, ROOT, ensure_new_output, make_evaluator, model_shapes, workload_key
+from .execution import HARDWARE, ROOT, ensure_new_output, environment_path, make_evaluator, model_shapes, workload_key
 from .train import write_json
 from .serving.env import prepare_workloads, serving_baselines
 
@@ -28,6 +28,8 @@ def prepare(config, out, workers, hardware):
     spec = json.loads(config.read_text())
     prepare_workloads(spec)
     workloads = spec["train"] + spec["heldout"]
+    for w in workloads:
+        environment_path(hardware, w["model_variant"])
     environment = HARDWARE[hardware]
     ordered = sorted(workloads, key=lambda w: w["decode_len"], reverse=True)
     mp.set_forkserver_preload(["stable_baselines3", "dops_sb3.serving.env"])

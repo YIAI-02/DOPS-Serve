@@ -14,9 +14,12 @@ from dops_sb3.serving.env import ServingEnv, prepare_workloads, serving_baseline
 from dops_sb3.timing.placement_evaluator import RequestShape
 
 
-@pytest.fixture(scope="module", params=HARDWARE)
+LEGACY = {**HARDWARE, "system2_lut32": "tests/fixtures/simulator_tp4.json"}
+
+
+@pytest.fixture(scope="module", params=("system1_lut32","system2_lut32"))
 def system(request):
-    return request.param, make_evaluator(environment=HARDWARE[request.param])
+    return request.param, make_evaluator(environment=LEGACY[request.param])
 
 
 def test_rank_resources_and_switch(system):
@@ -67,7 +70,7 @@ def test_rank_resources_and_switch(system):
     ("qwen3-14b", 40, 5120, 17408, 40),
 ])
 def test_qwen3_graph_and_storage(variant, layers, hidden, ffn, heads):
-    ev = make_evaluator(variant, environment=HARDWARE["system2_lut32"])
+    ev = make_evaluator(variant, environment=LEGACY["system2_lut32"])
     s = ev.shape
     assert (s.layer_num, s.dim, s.ffn_dim, s.n_heads, s.n_kv_heads, s.head_dim) == (layers, hidden, ffn, heads, 8, 128)
     assert set(ev.kv_bytes_per_token.values()) == {layers * 1024}
@@ -138,7 +141,7 @@ def test_roofline_utilization_and_launch(system, phase, q, past):
 @pytest.mark.parametrize("variant,width", [("A", 21), ("B", 27), ("C", 12), ("D", 19), ("C8", 11), ("C22", 25)])
 def test_tp4_observation_and_reward(hardware, extra, variant, width):
     workload = dict(model_variant=QWEN3[0], batch=1, prefill_len=8, decode_len=1)
-    ev = make_evaluator(environment=HARDWARE[hardware])
+    ev = make_evaluator(environment=LEGACY[hardware])
     if variant not in ("B", "D"):
         width += extra
     env = PlacementEnv(variant=variant, workloads=[workload], evaluators={QWEN3[0]: ev}, model_heads=True,
@@ -159,7 +162,7 @@ def test_tp4_observation_and_reward(hardware, extra, variant, width):
 
 
 def test_fast_grid():
-    spec = json.loads((ROOT / "configs/fast_qwen3_432.json").read_text())
+    spec = json.loads((ROOT / "configs/fast_qwen3_288.json").read_text())
     prepare_workloads(spec)
     lengths = (64, 256, 512, 1024, 2048, 4096)
     cases = {(w["model_variant"], w["batch"], w["prefill_len"], w["decode_len"])
@@ -167,7 +170,7 @@ def test_fast_grid():
     assert cases == set(product(QWEN3, (1, 4, 8, 16), lengths, lengths))
     assert spec["heldout"] == []
     assert spec["serving"] == dict(warm=True, batch=16, budget=512, chunk=128)
-    assert set(HARDWARE) == {"system1_lut32", "system2_lut32"}
+    assert set(HARDWARE) == {"system1_lut32", "system2_lut32", "system2_scale"}
     assert environment_path(None, QWEN3[0]) == HARDWARE["system1_lut32"]
     with pytest.raises(ValueError, match="qwen3"):
         environment_path("system2_lut32", "14b")
@@ -179,7 +182,7 @@ def test_ppo_and_pd_replay_same_schedule(system):
     key = workload_key(w)
     options = {"warm": True}
     pd = serving_baselines(ev, w, options)["prefill_npu_decode_pim"]
-    env = ServingEnv(variant="C8", environment=HARDWARE[name], workloads=[w], serving=options,
+    env = ServingEnv(variant="C8", environment=LEGACY[name], workloads=[w], serving=options,
                      evaluators={QWEN3[0]: ev}, normalizations={key: 1.},
                      reward_normalizations={key: pd["latency_s"]})
     env.reset()
@@ -208,7 +211,7 @@ def test_decode_lut_groups_and_final_norm():
 
 
 def test_decode_lut_cycles_interpolation_and_mixed_lengths():
-    ev = make_evaluator("qwen3-4b", environment=HARDWARE["system2_lut32"])
+    ev = make_evaluator("qwen3-4b", environment=LEGACY["system2_lut32"])
     sched = ev.initial.clone().scheduler
     cost = sched.cost
     npu, pim = [sched.cluster.devices[name] for name in ev.compiler.shard_devices[0]]

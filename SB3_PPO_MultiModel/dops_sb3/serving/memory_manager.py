@@ -16,9 +16,9 @@ class MemoryManager:
         self.weights = WeightCache()
         self.kv = KVCache(hw.npu_tp, hw.tp, self._reserve)
         self.workspace = [0, 0]
-        self.used = [0, 0]
-        self.peak = [0, 0]
-        self.capacity = [hw.npu_bytes, hw.pim_bytes]
+        self.used = [hw.embedding_bytes // ranks for ranks in (hw.npu_tp, hw.tp)]
+        self.peak = self.used.copy()
+        self.capacity = [hw.npu_bytes * hw.stages, hw.pim_bytes * hw.stages]
         self.stats = Counter()
 
     def fork(self):
@@ -26,6 +26,7 @@ class MemoryManager:
         other = MemoryManager(self.hw)
         other.weights.entries = [w.copy() for w in self.weights.entries]
         other.kv.blocks = [b.copy() for b in self.kv.blocks]
+        other.kv.full_prefix = [p.copy() for p in self.kv.full_prefix]
         other.used = self.used.copy()
         other.peak = self.peak.copy()
         return other
@@ -43,11 +44,11 @@ class MemoryManager:
         return result
 
     def _discard(self, side, key):
-        del self.kv.blocks[side][key]
+        self.kv.discard(side, key)
         self.used[side] -= self.kv.block_size[side]
 
-    def _reserve(self, side, size, tl, migrate=True):
-        limit = self.capacity[side] - size
+    def _reserve(self, side, size, tl, migrate=True, *, count=1):
+        limit = self.capacity[side] - size * count
         if self.used[side] > limit:
             # Wait for in-flight consumers and DMA before reusing victim memory.
             tl.fence = tl.end
@@ -56,6 +57,11 @@ class MemoryManager:
                 self.stats["redundant_blocks_evicted"] += 1
                 if self.used[side] <= limit:
                     break
+            if count > 1 and self.used[side] > limit:
+                # 冗余副本不够时逐块申请，保留权重淘汰、迁移和峰值统计的原顺序。
+                for _ in range(count):
+                    self._reserve(side, size, tl)
+                return
             while self.used[side] > limit and self.weights.entries[side]:
                 self.used[side] -= self.weights.evict(side)
                 self.stats["weights_evicted"] += len(self.hw.devices(side))
@@ -69,7 +75,7 @@ class MemoryManager:
             if self.used[side] > limit:
                 spare = self.capacity[side] - self.used[side]
                 raise CapacityError(f"{self.hw.devices(side)} need {size} bytes each, {spare} available")
-        self.used[side] += size
+        self.used[side] += size * count
         self.peak[side] = max(self.peak[side], self.used[side])
 
     def activate(self, side, size, tl):

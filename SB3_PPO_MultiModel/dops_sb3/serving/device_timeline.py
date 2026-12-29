@@ -11,6 +11,9 @@ class Hardware:
     pim_bytes: int
     bandwidth: float
     launch: float
+    stages: int = 1
+    layers_per_stage: int = 0
+    embedding_bytes: int = 0
 
     @classmethod
     def from_evaluator(cls, ev):
@@ -19,7 +22,10 @@ class Hardware:
         c = ev.compiler
         capacities = [int(devices[d].mem_capacity_GB * 2**30 * hw["runtime_capacity_ratio"])
                       for d in (c.npus[0], c.pims[0])]
-        return cls(c.npus, c.pims, *capacities, hw["link_bw_GBs"], hw["link_defaults"]["latency_us"])
+        pp = ev.config.get("pipeline", {})
+        embedding = 2*ev.shape.dim*ev.shape.vocab_size if pp else 0
+        return cls(c.npus, c.pims, *capacities, hw["link_bw_GBs"], hw["link_defaults"]["latency_us"],
+                   pp.get("stages", 1), pp.get("layers_per_stage", 0), embedding)
 
     def devices(self, side):
         return self.pims if side else self.npus

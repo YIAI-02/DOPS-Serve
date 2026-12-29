@@ -1,0 +1,50 @@
+{
+  "system2_lut32_4b": {
+    "Bifocal": {
+      "h": 6,
+      "gamma": 0.6,
+      "rank_first_decode": false,
+      "fixed_prefill": false,
+      "eta": 0,
+      "lambda": 0,
+      "plan_hint_max": 1,
+      "amort_alpha": 0
+    }
+  },
+  "system2_lut32_14b": {
+    "Bifocal": {
+      "h": 6,
+      "gamma": 0.6,
+      "rank_first_decode": false,
+      "fixed_prefill": false,
+      "eta": 0,
+      "lambda": 0,
+      "plan_hint_max": 1,
+      "amort_alpha": 0
+    }
+  },
+  "system2_scale_405b": {
+    "Bifocal": {
+      "h": 2,
+      "gamma": 0.25,
+      "rank_first_decode": true,
+      "fixed_prefill": false,
+      "eta": 0,
+      "lambda": 0,
+      "plan_hint_max": 1,
+      "amort_alpha": 0
+    }
+  },
+  "system2_scale_123b": {
+    "Bifocal": {
+      "h": 2,
+      "gamma": 0.25,
+      "rank_first_decode": true,
+      "fixed_prefill": false,
+      "eta": 0,
+      "lambda": 0,
+      "plan_hint_max": 1,
+      "amort_alpha": 0
+    }
+  }
+}

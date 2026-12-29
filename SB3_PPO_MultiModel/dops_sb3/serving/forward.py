@@ -18,6 +18,22 @@ class Forward:
         self.shape = evaluator.shape
         self.per_request = self.cost.fast_model.get("attention_per_request", False)
         self.cycles = self.cost.fast_model.get("serving_cycles")
+        self.matched = self.cost.fast_model.get("system1_profile", False)
+        self.qk_norm = self.nodes["L0_Q_s0"].attrs.get("qk_norm", False)
+
+    def validate_pipeline(self, workloads, serving):
+        # 只有单批顺序过段、各段能容纳完整双侧常驻副本时才允许折叠时钟。
+        if serving.get("budget",512) > 512 or serving.get("chunk",128) > 128 or any(
+                w["batch"] > 16 or w["prefill_len"]+w["decode_len"] > 8192 for w in workloads):
+            raise ValueError("The scale profile requires batch <=16, total length <=8192, budget <=512 and chunk <=128")
+        hw, s = self.hw, self.shape
+        h, q, kv = s.dim, s.n_heads*s.head_dim, s.n_kv_heads*s.head_dim
+        for ranks, size in ((hw.npu_tp,hw.npu_bytes), (hw.tp,hw.pim_bytes)):
+            weights = 2*(2*h*q + 2*h*kv + 3*h*s.ffn_dim)//ranks + 8*h
+            cache = 4*kv*16*8192//ranks
+            arena = 2*512*(4*h + 3*s.ffn_dim//ranks) + 2*8192*(640*(s.n_heads//ranks)+128)
+            if (weights+cache)*hw.layers_per_stage + hw.embedding_bytes//ranks + arena > size:
+                raise ValueError("Per-stage weight, KV and workspace bound exceeds device capacity")
 
     def measured_us(self, op, side, m):
         """TP4 仿真周期已含内核执行开销。表外大矩阵仍走原来的 Roofline。"""
@@ -34,7 +50,10 @@ class Forward:
         if m > hi and op in PROJECTIONS:
             return None
         count = values[0] + (values[1]-values[0])*max(0, m-lo)/(hi-lo)
-        return count / (1000*dev.freq_ghz)
+        us = count / (1000*dev.freq_ghz)
+        if self.matched and op in ("LN", "Add", "SwiGLU"):
+            us += self.cost.fast_model["launch_us"][dev.type]
+        return us
 
     def workspace(self, rows, action):
         for side in sorted(set(action)):
@@ -48,7 +67,7 @@ class Forward:
         parts = len(self.hw.devices(side))
         size = 2*m*(4*h + max(2*q+2*kv, 3*s.ffn_dim)//parts)
         if qk or sv:
-            if self.hw.npu_tp == 1:
+            if self.hw.npu_tp == 1 and not self.per_request:
                 p = max((r.history+r.tokens+127)//128*128 for r in rows)
                 scratch = 8*p*q + p*p if side == 0 else 0
             else:
@@ -102,7 +121,7 @@ class Forward:
                 else:
                     us = self.measured_us(op, side, m)
                     # 小批次 Decode 已有更密的向量表，保留 BS=1/4/8/16 的差异。
-                    if (self.cycles and side == 0 and op in PROJECTIONS
+                    if (self.cycles and not self.matched and side == 0 and op in PROJECTIONS
                             and m > self.cycles["tokens"][-1]):
                         # 128 行已计权重和启动。超出的行只加增量计算和激活读写的 Roofline。
                         hi = self.cycles["tokens"][-1]
@@ -136,23 +155,23 @@ class Forward:
             us, size = profile(op, side, m, row)
             if size:
                 # Fast 把 Q/K Norm 算入投影，驻留仍按 Het-Infer 分开两组权重。
-                norm = 4*s.head_dim if op in ("Q", "K") else 0
-                repeats = hw.tp // len(hw.devices(side)) if norm else 1
+                qk_proj = op in ("Q", "K")
+                norm = 4*s.head_dim if qk_proj and self.qk_norm else 0
+                repeats = hw.tp // len(hw.devices(side))
                 dates = memory.weight(side, (layer, weight or op), size - norm*repeats, ready, tl)
                 end = max(tl.run(d, date, us) for d, date in dates.items())
                 if norm:
                     dates = memory.weight(side, (layer, op+"_NORM"), norm, end, tl)
-                    if self.cycles:
-                        extra = self.measured_us(op+"_norm_rope", side, m)
-                        end = max(tl.run(d, date, extra) for d, date in dates.items())
-                    else:
-                        end = max(dates.values())
+                    end = max(dates.values())
+                if qk_proj and self.cycles:
+                    extra = self.measured_us(op+"_norm_rope", side, m) * repeats
+                    end = max(tl.run(d, end, extra) for d in hw.devices(side))
             else:
                 end = max(tl.run(d, ready, us) for d in hw.devices(side))
             if op in ("O", "W2"):
                 end = tl.reduce(2*m*hidden, end, side)
                 if self.cycles:
-                    extra = self.measured_us("Reduce", side, m)
+                    extra = self.measured_us("Reduce", side, m) * repeats
                     end = max(tl.run(d, end, extra) for d in hw.devices(side))
             return end
 
@@ -193,6 +212,9 @@ class Forward:
             act = run("SwiGLU", w1, m, max(gate, move(w3, w1, m*s.ffn_dim, up, True)))
             down = run("W2", w2, m, move(w1, w2, m*s.ffn_dim, act, True))
             residual = run("Add", w2, m, max(down, move(o, w2, m*hidden, skip)))
+            if hw.stages > 1 and layer+1 < s.layer_num and (layer+1) % hw.layers_per_stage == 0:
+                stage = layer // hw.layers_per_stage
+                residual = tl.transfer(f"stage{stage}", f"stage{stage+1}", 2*m*hidden, residual, "pipeline")
             prev = w2
         layer = -1
         z = run("LN", w2, outputs, residual, "FINAL_NORM")
