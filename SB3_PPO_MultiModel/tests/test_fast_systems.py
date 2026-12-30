@@ -182,14 +182,14 @@ def test_ppo_and_pd_replay_same_schedule(system):
     key = workload_key(w)
     options = {"warm": True}
     pd = serving_baselines(ev, w, options)["prefill_npu_decode_pim"]
-    env = ServingEnv(variant="C8", environment=LEGACY[name], workloads=[w], serving=options,
+    env = ServingEnv(variant="C7", environment=LEGACY[name], workloads=[w], serving=options,
                      evaluators={QWEN3[0]: ev}, normalizations={key: 1.},
                      reward_normalizations={key: pd["latency_s"]})
     env.reset()
     env.step([0] * 9)
     _, _, done, _, info = env.step([1] * 9)
     assert done and info["speedup"] == pytest.approx(1.)
-    assert env.metrics() == {k: v for k, v in pd.items() if k not in ("reward", "latency_s", "speedup")}
+    assert env.metrics() == {k: v for k, v in pd.items() if k not in ("reward", "latency_s", "speedup", "pd_execution", "phase_split")}
     env.close()
 
 

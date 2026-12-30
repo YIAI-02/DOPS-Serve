@@ -299,6 +299,7 @@
     "warm": true,
     "batch": 16,
     "budget": 512,
-    "chunk": 128
+    "chunk": 128,
+    "pipeline": {"mode": "continuous", "max_inflight": 4, "pd": "same_batch"}
   }
 }

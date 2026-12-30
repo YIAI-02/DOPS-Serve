@@ -36,6 +36,17 @@ class Row:
     output: bool
 
 
+def microbatches(rows, limit):
+    """Keep the scheduler's order and never split one request across microbatches."""
+    count = min(limit, len(rows))
+    size, extra = divmod(len(rows), count)
+    start = 0
+    for i in range(count):
+        stop = start + size + (i < extra)
+        yield rows[start:stop]
+        start = stop
+
+
 class RequestScheduler:
     def __init__(self, trace, batch=16, budget=512, chunk=128):
         self.pending = sorted(trace, key=lambda r: r.arrival_ms)

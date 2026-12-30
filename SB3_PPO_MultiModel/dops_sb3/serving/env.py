@@ -9,17 +9,17 @@ from gymnasium import spaces
 
 from ..execution import OPERATORS, QWEN3, SCALE_MODELS, make_evaluator, workload_key
 from .forward import Forward
+from .pipeline import Pipeline
+from .batch_queue import require_native
 from .memory_manager import CapacityError, MemoryManager
 from .request_scheduler import Request, RequestScheduler, Row
-from .weight_cache import WEIGHTS
 
 
-C8_FIELDS = ("elapsed_over_pd", "npu_busy", "pim_busy", "log1p_kv_mean",
+C7_FIELDS = ("npu_busy", "pim_busy", "log1p_kv_mean",
              "log1p_prefill_len", "log1p_decode_len", "log1p_batch", "is_decode")
 STATE_FIELDS = {
-    "C8": C8_FIELDS,
-    "C10": C8_FIELDS + ("npu_memory_fraction", "pim_memory_fraction"),
-    "C22": C8_FIELDS + tuple(f"{side}_{op}_residency" for side in ("npu", "pim") for op in WEIGHTS),
+    "C7": C7_FIELDS,
+    "C9": C7_FIELDS + ("npu_memory_fraction", "pim_memory_fraction"),
 }
 
 
@@ -123,9 +123,12 @@ class ServingEnv(gym.Env):
                  max_refresh_interval=None, checkpoint_episodes=False, resume_episode=None, decode_group=None,
                  group_by="decode"):
         if not model_heads or variant not in STATE_FIELDS or max_refresh_interval is not None:
-            raise ValueError("Serving requires C8/C10/C22 with model heads and no max_refresh_interval")
+            raise ValueError("Serving requires C7/C9 with model heads and no max_refresh_interval")
         self.variant, self.environment, self.workloads = variant, environment, workloads
         self.serving, self.model_heads = serving, model_heads
+        self.pp = serving.get("pipeline")
+        if self.pp and not serving.get("warm", True):
+            raise ValueError("RLPlace PP requires C7/C9 and two-sided warmup")
         self.record_token_times = record_token_times
         self.normalizations, self.reward_normalizations = normalizations, reward_normalizations
         self.checkpoint_episodes, self.resume_episode = checkpoint_episodes, resume_episode
@@ -136,6 +139,8 @@ class ServingEnv(gym.Env):
         for name in dict.fromkeys(w["model_variant"] for w in workloads):
             ev = evaluators[name] if evaluators is not None else make_evaluator(name, environment=environment)
             f = self.forwards[name] = Forward(ev)
+            if self.pp and f.hw.stages != 4:
+                raise ValueError("Pipeline scheduling is for System 2 scale PP4 only")
             if f.hw.layers_per_stage:
                 f.validate_pipeline(workloads, serving)
             self.initial[name] = prime(f) if serving.get("warm", True) else (MemoryManager(f.hw), 0)
@@ -152,16 +157,15 @@ class ServingEnv(gym.Env):
         # 同步批次使用每条请求的完整输入和目标输出长度，异长批次取当前最大值。
         active = [r for r in self.scheduler.pending if r.arrival_ms*1000 <= self.start]
         history = sum(self.scheduler.history[r.request_id] for r in active)
-        state = [self.elapsed_s / self.reward_normalization_s, *self.busy]
+        state = list(self.busy)
         state.extend(np.log1p([history / len(active) if active else 0,
                                max((r.input_length for r in active), default=0),
                                max((r.output_length for r in active), default=0), len(active)]))
-        state.append(int(bool(self.rows) and self._decode_only()))
-        if self.variant == "C10":
+        state.append(int(bool(self.rows) and self._policy_decode()))
+        if self.variant == "C9":
+            # 无 PP 时沿用下述计算。PP4 按各段当前事件的物理状态累加分子和分母。
             # 上一个 forward 的 workspace 已经释放。两侧分别按单 rank 的容量计算。
             state.extend(used / capacity for used, capacity in zip(self.memory.used, self.memory.capacity))
-        elif self.variant == "C22":
-            state.extend(self.memory.weights.residency(self.forward.shape.layer_num))
         state.append(self.model_order.index(self.name))
         return np.asarray(state, dtype=np.float32)
 
@@ -192,16 +196,31 @@ class ServingEnv(gym.Env):
         self.inputs = {r.request_id:r.input_length for r in trace}
         self.outputs = {r.request_id:r.output_length for r in trace}
         self.prefill_decisions = self.decode_decisions = 0
-        self.scheduler = RequestScheduler(trace, **{k:v for k,v in self.serving.items() if k != "warm"})
         template, self.warmup_us = self.initial[self.name]
         # 不能只 reset_state：设备/链路时钟、权重缓存和 KV 都必须回到未执行过的状态。
-        self.memory = template.fork()
-        self.memory.peak = self.memory.used.copy()
+        opts = options or {}
+        self.pd = opts.get("pd", False)
+        if self.pp:
+            self.pipe = Pipeline(self.forward, template, trace, self.serving,
+                                 pd=self.pd,
+                                 plan=opts.get("plan"), record=opts.get("record", False))
+            self.scheduler = self.pipe.q
+            self.memory = self.pipe
+            self.decision_log = []
+            self.trigger = "initial"
+        else:
+            self.scheduler = RequestScheduler(trace, **{k:v for k,v in self.serving.items() if k != "warm"})
+            self.memory = template.fork()
+            self.memory.peak = self.memory.used.copy()
         self.origin = self.now = self.scheduler.pending[0].arrival_ms*1000
         self.busy = [0., 0.]
         self.traffic, self.counts = Counter(), Counter()
         self.episode_actions = []
-        self._select()
+        if self.pp:
+            self.traffic = self.pipe.traffic
+            self._next_job()
+        else:
+            self._select()
         return self._observation(), {"warmup_us":self.warmup_us, "workload":key}
 
     def sampling_state(self):
@@ -218,12 +237,30 @@ class ServingEnv(gym.Env):
     def _decode_only(self):
         return all(r.history >= self.inputs[r.request_id] for r in self.rows)
 
+    def _policy_decode(self):
+        return self._decode_only() and (not self.pp or not self.scheduler.has_prompt())
+
+    def _next_job(self):
+        self.rows = self.pipe.next_rows()
+        self.start = self.now = self.scheduler.now
+        if not self.rows:
+            for memory in self.pipe._projected:
+                self.counts.update(memory.stats)
+            self.counts["admission_deferrals"] = self.scheduler.deferred
+
     def _advance(self, bits):
         """尝试一次 forward。PPO 和固定基线分别控制何时换动作。"""
+        if self.pp:
+            if not self.pipe.submit(self.rows,bits):
+                return False
+            self.counts["forwards"] += 1
+            self._next_job()
+            return True
         # 仅在一个完整 forward 开始时应用自回归边界；每个 RL step 不加 barrier。
         attempt = self.memory.fork()
         try:
-            tl = self.forward.execute(self.rows, bits, attempt, self.start, self.decoding())
+            action = None if self.pd and self.forward.hw.stages == 1 else bits
+            tl = self.forward.execute(self.rows, action, attempt, self.start, self.decoding())
         except CapacityError:
             if len(self.rows) == 1:
                 raise
@@ -237,18 +274,63 @@ class ServingEnv(gym.Env):
         self.counts["forwards"] += 1
         self.traffic.update(tl.bytes)
         self.now = tl.end
-        self.memory.finish(self.scheduler.complete(self.rows, self.now))
+        # 微批末段完成时就能产生 token。整次 forward 成功后一次提交，失败仍整体回滚。
+        finished = set()
+        for part, end in tl.completions or [(self.rows, self.now)]:
+            finished.update(self.scheduler.complete(part, end))
+        self.memory.finish(finished)
         if self.scheduler.pending:
             self._select()
         else:
             self.rows = []
         return tl
 
+    def _pipeline_segment(self, bits):
+        q = self.scheduler
+        start, before = self.now, self.pipe.busy_until_now()
+        pure = self._policy_decode()
+        anchors = {}
+        if pure:
+            self.decode_decisions += 1
+            interval = decode_interval(max(self.outputs[r.request_id] for r in self.rows))
+        else:
+            self.prefill_decisions += 1
+            interval = None
+        decision = dict(start_us=start, first=q.issued, trigger=self.trigger, decode=pure,
+                        action=tuple(bits), interval=interval, inflight=len(q.flights))
+        progress = 0
+        while self.rows:
+            if self._policy_decode() != pure:
+                self.trigger = "phase"
+                break
+            # 从本段每个请求首次纯 Decode 时的已完成历史计数。任一请求即将发第 K+1 步时刷新。
+            # 每个请求独立计数，拆批不会使刷新变快。没有成功提交的行不推进计数。
+            fresh = [r for r in self.rows if r.request_id not in q.rebuild] if pure else []
+            if pure and any(r.history-anchors.get(r.request_id,r.history) >= interval for r in fresh):
+                self.trigger = "interval"
+                break
+            if not self._advance(bits):
+                continue
+            if pure:
+                for row in fresh:
+                    base = anchors.setdefault(row.request_id, row.history)
+                    progress = max(progress, row.history-base+1)
+        duration = self.now-start
+        hw = self.forward.hw
+        self.busy = [(t-before[s])/(duration*hw.stages*len(hw.devices(s))) if duration else 0.
+                     for s,t in enumerate(self.pipe.busy_until_now())]
+        decision.update(stop_us=self.now, progress=progress, submitted=q.issued-decision["first"],
+                        next=self.trigger if self.rows else "drained")
+        self.decision_log.append(decision)
+
     def step(self, action):
         bits = [int(x) for x in action]
         if self.checkpoint_episodes:
             self.episode_actions.append(bits)
         start = self.now
+        if self.pp:
+            self._pipeline_segment(bits)
+            return self._step_result(start)
         decode = self._decode_only()
         if decode:
             self.decode_decisions += 1
@@ -276,11 +358,17 @@ class ServingEnv(gym.Env):
         # 时间仍用整条轨迹 PD 做归一化。其余负载字段与 Het-Infer 的候选行语义一致。
         duration = self.now - start
         self.busy = [us / (duration * hw.stages) for us in busy_us]
+        return self._step_result(start)
+
+    def _step_result(self, start):
+        duration = self.now-start
         reward = -duration*1e-6 / self.reward_normalization_s
         done = not self.scheduler.pending
         info = {}
+        if self.pp:
+            info["segment"] = self.decision_log[-1]
         if done:
-            info = dict(workload=workload_key(self.workload), model_variant=self.name,
+            info.update(workload=workload_key(self.workload), model_variant=self.name,
                         batch=self.workload["batch"], prefill_len=self.workload["prefill_len"],
                         decode_len=self.workload["decode_len"], latency_s=self.elapsed_s,
                         speedup=self.reward_normalization_s/self.elapsed_s,
@@ -292,7 +380,7 @@ class ServingEnv(gym.Env):
     def metrics(self):
         results = self.scheduler.results
         tpot = [r["tpot_us"] for r in results if r["tpot_us"] is not None]
-        return dict(ttft_s=mean(r["ttft_us"] for r in results)*1e-6,
+        return dict(**(self.pipe.metrics() if self.pp else {}), ttft_s=mean(r["ttft_us"] for r in results)*1e-6,
                     tpot_s=mean(tpot)*1e-6 if tpot else None,
                     e2e_s=mean(r["e2e_us"] for r in results)*1e-6,
                     output_tokens_per_s=sum(r["outputs"] for r in results)/self.elapsed_s,
@@ -301,16 +389,42 @@ class ServingEnv(gym.Env):
                     peak_bytes_per_rank=self.memory.peak, stages=self.forward.hw.stages)
 
 
-def serving_baselines(evaluator, workload, serving):
+def check_pipeline_baselines(baselines, serving):
+    if serving is None:
+        return
+    if not serving.get("pipeline"):
+        for row in baselines.values():
+            pd = row["prefill_npu_decode_pim"]
+            if (pd.get("stages") != 1 or pd.get("phase_split") is not False
+                    or pd.get("pd_execution") != "same_batch" or not pd["latency_s"] > 0):
+                raise ValueError("Regenerate 1N4P baselines with same-batch PD")
+        return
+    require_native(serving)
+    for row in baselines.values():
+        for key in ("all_npu","all_pim","prefill_npu_decode_pim"):
+            entry = row[key]
+            if (entry.get("scheduler") != serving["pipeline"] or entry.get("stages") != 4
+                    or entry.get("phase_split") is not False
+                    or (key=="prefill_npu_decode_pim" and entry.get("pd_execution")!="same_batch")
+                    or not entry.get("microbatches") or entry["latency_s"] <= 0):
+                raise ValueError("Regenerate PP4 baselines for the current scheduler and phase policy")
+
+
+def serving_baselines(evaluator, workload, serving, *, pd_only=False):
     key = workload_key(workload)
-    env = ServingEnv(variant="C8", workloads=[workload], environment=None, serving=serving,
+    env = ServingEnv(variant="C7", workloads=[workload], environment=None, serving=serving,
                      evaluators={workload["model_variant"]:evaluator},
                      normalizations={key:1.}, reward_normalizations={key:1.})
     result = {}
     for name, fixed in (("all_npu", 0), ("all_pim", 1), ("prefill_npu_decode_pim", None)):
-        env.reset()
-        while env.scheduler.pending:
-            if fixed is None:
+        if pd_only and fixed is not None:
+            continue
+        env.reset(options={"pd":fixed is None})
+        while env.rows:
+            # PP4 的 PD 在执行层按请求分配，外层不再拆分或决定整个批次的设备。
+            # 1N4P 同样只提交一次。以下拆批逻辑只用于旧的多段批内回放。
+            side = fixed if fixed is not None else 0
+            if fixed is None and not env.pp and env.forward.hw.stages > 1:
                 # PD 对混合候选先跑 Decode，再提交同批 Prefill，两次都计费。
                 dec = env.decoding()
                 if dec and len(dec) < len(env.rows):
@@ -319,10 +433,12 @@ def serving_baselines(evaluator, workload, serving):
                         env.rows, env.start = rest, env.now
                     continue
                 side = int(bool(dec))
-            else:
-                side = fixed
             env._advance([side]*9)
         result[name] = dict(latency_s=env.elapsed_s, **env.metrics())
+        if env.pp:
+            result[name].update(scheduler=dict(env.pp),phase_split=env.scheduler.legacy_split)
+        if fixed is None and (env.forward.hw.stages == 1 or (env.pp and not env.scheduler.legacy_split)):
+            result[name].update(pd_execution="same_batch", phase_split=False)
     pd_s = result["prefill_npu_decode_pim"]["latency_s"]
     for row in result.values():
         row.update(reward=-row["latency_s"]/pd_s, speedup=pd_s/row["latency_s"])

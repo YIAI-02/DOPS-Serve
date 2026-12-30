@@ -11,7 +11,7 @@ from stable_baselines3 import PPO
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from .env import PlacementEnv
-from .serving.env import STATE_FIELDS, ServingEnv, decode_group_indices
+from .serving.env import STATE_FIELDS, ServingEnv, decode_group_indices, check_pipeline_baselines
 from .execution import ROOT, model_shapes, workload_key
 from .train import evaluate_policy, evaluate_workloads, placement_env, write_json
 
@@ -48,6 +48,13 @@ def verify_run(out, workers=1):
             assert json.loads((out / "model_shapes.json").read_text()) == model_shapes(workloads["train"] + workloads["heldout"])
             assert sum(summary["model_episode_counts"].values()) == summary["complete_episodes"]
         assert experiment.get("serving") == workloads.get("serving")
+        if workloads.get("serving") is not None:
+            assert experiment["method"] == "RLPlace"
+            saved = json.loads((out/"baselines.json").read_text())
+            check_pipeline_baselines(saved, workloads["serving"])
+            assert summary["reward_normalization_by_workload_s"] == summary["normalization_by_workload_s"]
+            for key, rates in saved.items():
+                assert summary["reward_normalization_by_workload_s"][key] == rates["prefill_npu_decode_pim"]["latency_s"]
         env = placement_env(environment=environment, variant=summary["variant"], serving=workloads.get("serving"),
                            workloads=workloads["train"] + workloads["heldout"],
                            normalizations=summary["normalization_by_workload_s"],

@@ -73,6 +73,26 @@ class CostModelComputeMixin:
                 bandwidth = rates.get("decode_projection_bandwidth", bandwidth)
             memory = (rd + wr) / (dev.mem_bw_GBs * 2**30 * bandwidth)
             compute = flops / (dev.tflops * 1e12 * rates["compute"])
+            curves = self.fast_model.get("npu_projection_cycles")
+            if curves and dev.type == "npu" and op not in ("QK", "SV"):
+                # 稠密 BF16 投影每行读取 K、写回 N 个元素。按有向分片区分 W1 和 W2。
+                m = batch * (seq_len if phase == "prefill" else 1)
+                k, n = (rd - weight_bytes) // (2*m), wr // (2*m)
+                curve = curves.get(f"{k}x{n}")
+                if curve:
+                    # 单行走向量归约。多行只在有标定的区间内拟合，小批共用起始耗时。
+                    axis = curve["m"]
+                    if m == 1:
+                        cycles = curve["gemv"]
+                    elif axis:
+                        # 编译器切换到普通 MM 后只在新模板的标定点之间插值。
+                        first = curve.get("mm_from")
+                        if first and m >= first:
+                            m = max(m, axis[bisect_left(axis, first)])
+                        cycles = _interp(axis, curve["cycles"], m)
+                    else:
+                        cycles = 0
+                    compute = max(compute, cycles / (dev.freq_ghz * 1e9))
             return memory, compute, launch
 
         memory = self.pim_mem_time(rd, wr, dev) if dev.type == "pim" else self.mem_time(rd + wr, dev)

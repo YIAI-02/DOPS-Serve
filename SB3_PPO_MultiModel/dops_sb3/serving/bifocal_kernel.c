@@ -9,11 +9,13 @@ typedef int64_t I;
 typedef uint64_t U;
 enum { LN, Q, K, V, QK, SM, SV, O, ADD, LN2, W3, W1, SWIGLU, W2, HEAD,
        KW, VW, AR_O, AR_F };
-enum { HOST=8, MAXN=7400, MAXW=7700, NC=27, MAXH=6, BLOCK=16, ROW=512 };
+enum { PP=4, HOST=8, MAXN=7400, MAXW=7700, NC=27, MAXH=6, BLOCK=16, ROW=512 };
 enum { WEIGHT, COPY_K, COPY_V, ACT, SCORE, REDUCE };
 typedef struct { int rid, tok, h; } Row;
 typedef struct { int idx,n,dec,tok,out,finished; Row rows[16]; } Step;
-typedef struct { double us[2][NC],read[NC],write[NC],ws[2][4]; } Cost;
+typedef struct { Step step; int micro; } PipelineStep;
+int pipeline_step_bytes(void) { return sizeof(PipelineStep); }
+typedef struct { double us[2][NC],read[NC],write[NC],norm[2][2],first_score[2],ws[2][4]; } Cost;
 typedef struct { int op,col,layer,shard,weight,np,pred[4],ns,succ[12]; } Node;
 typedef struct {
     double total,prefill,decode,first,finish;
@@ -24,7 +26,29 @@ typedef struct {
 } Device;
 static Result *R;
 static Device dev[9];
+static int group,stage;
+static double wave_start,stage_free[PP],link_free[PP-1];
+/* 在线回放由外部队列给出可提交时间，仍使用原版试排、提交和打分。 */
+static double submitted_us, starts[PP], compute_us[PP][2];
+static const uint8_t *fixed_sides;
+void enqueue_at(double at, const uint8_t *sides) {
+    submitted_us=at;
+    fixed_sides=sides;
+}
+void pipeline_times(double *times) {
+    for (int j=0;j<PP;j++) {
+        times[5*j]=starts[j]+wave_start;
+        times[5*j+1]=stage_free[j]+wave_start;
+        times[5*j+2]=compute_us[j][0];
+        times[5*j+3]=compute_us[j][1];
+        times[5*j+4]=j<PP-1 ? link_free[j]+wave_start : 0.;
+    }
+}
 static int L,H,nn,ntp,batch,nslot,npage,qk_norm;
+typedef struct { int count, id[4]; } Wave;
+static const Wave *layout;
+static int planning, prompt_length, placement[MAXN], reader[MAXN];
+static Result trial, *actual;
 static int boundary[MAXN];
 static I capacity[8],used[8],ws[8];
 static double BW,launch,pim_read,now,fence,tail;
@@ -198,8 +222,14 @@ static I ensure(const Node *n,int d,int commit) {
         int len=r.h+r.tok,st=base+r.rid;
         Stream *t=streams+st;
         int need_rows=len-t->rows[s];
-        missing+=need_rows;
-        if (!commit) continue;
+        if (planning) {
+            /* 试排只读上批缓存。当前行已由同一分片的 K/V 产生，不计跨端复制。 */
+            for (int j=0;j<n->np;j++) {
+                int u=n->pred[j];
+                if ((dag[u].op==K || dag[u].op==V) && placement[u]==d) need_rows-=r.tok;
+            }
+        }
+        if (!commit) { missing+=need_rows; continue; }
         t->epoch=epoch;
         if (need_rows) {
             t->upto=t->full[s];
@@ -212,6 +242,8 @@ static I ensure(const Node *n,int d,int commit) {
                 int need=want&~p->mask[s];
                 if (need) {
                     assert(!(need&~p->mask[1-s]));
+                    /* 前面的缺页申请可能又挤掉本行后续的副本，按实际补齐的有效行计费。 */
+                    missing+=__builtin_popcount(need);
                     t->rows[s]+=__builtin_popcount(need);
                     p->mask[s]|=need;
                     refresh(id);
@@ -246,7 +278,8 @@ typedef struct {
     int where, mask, best_next,remaining;
     double end,copy[8],rank,edge;
 } State;
-static State state[MAXN];
+static State lanes[2][MAXN], *state=lanes[0];
+static const Step *mixed_pd;
 static int ready[MAXN],nr,submitted;
 static uint32_t *trace;
 static int ndev[MAXN],allowed[MAXN][8];
@@ -292,7 +325,7 @@ static double ring(int id,int commit) {
         v->mask=mask;
         v->where=devs[0];
         for (int j=0;j<k;j++) v->copy[devs[j]]=t;
-        if (n->op==AR_O) unpin();
+        if (n->op==AR_O && !planning && !layout) unpin();
     }
     return t;
 }
@@ -305,7 +338,7 @@ static inline double input_time(int id,int d,int commit) {
         const Node *prev=dag+u;
         double t=src->end;
         if ((n->op==QK && prev->op==K) || (n->op==SV && prev->op==V)) {
-            I amount=ensure(n,d,commit);
+            I amount=layout && !planning?0:ensure(n,d,commit && !planning);
             if (amount) {
                 t=transfer(peer(n->shard,d),d,amount,mx(t,rx),n->op==QK?COPY_K:COPY_V,commit);
                 rx=t;
@@ -338,23 +371,25 @@ static inline double execute(int id,int d,int commit) {
     }
     int side=d/4;
     I space=(I)cost->ws[side][op==QK?2:op==SV?1:op==HEAD?3:0];
-    if (commit && space>ws[d]) {
+    if (group) space*=PP;
+    if (commit && !planning && space>ws[d]) {
         reserve(d,space-ws[d]);
         ws[d]=space;
     }
     double t=input_time(id,d,commit);
-    if (n->weight && (commit?weight(d,id):wt[d][id].prev<0))
+    if (n->weight && (commit && !planning?weight(d,id):wt[d][id].prev<0))
         t=transfer(HOST,d,wt[d][id].size,t,WEIGHT,commit);
     t=mx(mx(t,fence),dev[d].available)+cost->us[side][n->col];
     if (commit) {
         dev[d].available=t;
+        if (group) compute_us[stage][side]+=cost->us[side][n->col];
         tail=mx(tail,t);
     }
     if (qk_norm && (op==Q || op==K)) {
         int z=normid(n);
-        if (commit?weight(d,z):wt[d][z].prev<0) t=transfer(HOST,d,wt[d][z].size,t,WEIGHT,commit);
+        if (commit && !planning?weight(d,z):wt[d][z].prev<0) t=transfer(HOST,d,wt[d][z].size,t,WEIGHT,commit);
     }
-    if (commit && (op==K || op==V)) append(n,d);
+    if (commit && !planning && (op==K || op==V)) append(n,d);
     return t;
 }
 static inline void insert_ready(int id);
@@ -363,10 +398,18 @@ static inline double submit(int id,int d) {
     State *v=state+id;
     assert(v->remaining==0);
     if (bookkeeping(n->op)) d=state[n->pred[0]].where;
+    if (planning) placement[id]=d;
     double t=execute(id,d,1);
-    if (boundary[id]) {
-        I size=2LL*H*step->tok;
-        t+=dma(size);
+    if (boundary[id] && (!mixed_pd || !step->dec)) {
+        if (mixed_pd) t=mx(t,tail);
+        I size=2LL*H*(mixed_pd?mixed_pd:step)->tok;
+        /* 残差发送独占本跳链路，计算资源可以接收下一微批。 */
+        stage_free[stage]=mx(tail,t);
+        link_free[stage]=mx(t,link_free[stage])+dma(size);
+        t=link_free[stage];
+        ++stage;
+        starts[stage]=fence=mx(t,stage_free[stage]);
+        memset(dev,0,sizeof(dev));
         R->pipeline+=size;
     }
     if (d!=HOST) {
@@ -383,7 +426,7 @@ static inline double submit(int id,int d) {
     R->commits++;
     for (int j=0;j<n->ns;j++) {
         int succ=n->succ[j];
-        if (--state[succ].remaining==0) insert_ready(succ);
+        if (--state[succ].remaining==0 && !mixed_pd) insert_ready(succ);
     }
     return t;
 }
@@ -392,7 +435,14 @@ static void start_step(const Cost *table,const Step *rows,uint32_t *record) {
     cost=table+step->idx;
     trace=record;
     nr=submitted=0;
-    fence=tail=0;
+    if (!group || !((const PipelineStep *)rows)->micro) {
+        wave_start=now;
+        memset(stage_free,0,sizeof(stage_free));
+        memset(link_free,0,sizeof(link_free));
+    }
+    stage=0;
+    memset(compute_us,0,sizeof(compute_us));
+    starts[0]=fence=tail=mx(stage_free[0],submitted_us-wave_start);
     memset(dev,0,sizeof(dev));
     for (int i=0;i<nn;i++) {
         state[i].remaining=dag[i].np;
@@ -400,16 +450,26 @@ static void start_step(const Cost *table,const Step *rows,uint32_t *record) {
     }
 }
 static void finish_step(void) {
-    assert(submitted==nn);
-    if (step->dec) R->decode+=tail;
-    else R->prefill+=tail;
-    now+=tail;
+    assert(submitted==(mixed_pd?2:1)*nn);
+    /* 微批耗时有重叠，只累加本次末段相对上一完成时刻的增量。 */
+    double elapsed=tail;
+    if (group) {
+        assert(stage==PP-1);
+        stage_free[stage]=tail;
+        elapsed=wave_start+tail-now;
+    }
+    if (step->dec) R->decode+=elapsed;
+    else R->prefill+=elapsed;
+    now+=elapsed;
     R->forwards++;
     for (int d=0;d<8;d++) {
         used[d]-=ws[d];
         ws[d]=0;
     }
-    if (!step->dec) R->first+=step->out*now;
+    if (layout) {
+        for (int i=0;i<step->n;i++)
+            if (step->rows[i].h+step->rows[i].tok==prompt_length) R->first+=now;
+    } else if (!step->dec) R->first+=step->out*now;
     if (step->finished) {
         R->finish+=__builtin_popcount(step->finished)*now;
         for (int i=0;i<npage/nslot;i++) if (step->finished&(1<<(i%batch))) {
@@ -429,13 +489,16 @@ static void warm(int d,int id,I size) {
 void init(const I *meta, double read_us, const Node *nodes, int count, int B, int length, Result *result) {
     L=meta[0]; H=meta[1]; ntp=meta[2]; BW=meta[5]*1000; launch=meta[6]; pim_read=read_us;
     dag=nodes; nn=count; batch=B; qk_norm=meta[7];
-    int group=meta[8];
+    group=meta[8];
+    assert(!group || (L-1)/group==PP-1);
     assert(nn<=MAXN && nn+2*L<=MAXW && batch<=16);
     nslot=(length+BLOCK-1)/BLOCK;
     npage=8*L*batch*nslot;
     R=result;
     memset(R,0,sizeof(*R));
-    now=0; epoch=1; nskip=0;
+    now=wave_start=submitted_us=0; epoch=1; nskip=0;
+    fixed_sides=NULL;
+    layout=NULL; planning=0;
     pages=calloc(npage,sizeof(Page));
     streams=calloc(npage/nslot,sizeof(Stream));
     skip=malloc(sizeof(int)*4*npage);
@@ -463,12 +526,18 @@ void init(const I *meta, double read_us, const Node *nodes, int count, int B, in
     }
     for (int i=0;i<nn;i++) {
         const Node *n=dag+i;
-        /* 单批串行过段。只有跨段的残差出口发送一次，下一段从同一局部 rank 接收。 */
+        /* 单批串行过段。只有跨段的残差出口发送一次，下一段从同一局部 rank 接收。
+           这里的单批对应一个微批，其他微批可以同时占用其他段。 */
         boundary[i]=0;
         if (group && n->op==ADD && (n->layer+1)%group==0 && n->layer+1<L) {
             for (int k=0;k<n->ns;k++)
                 if (dag[n->succ[k]].layer==n->layer+1) boundary[i]=1;
         }
+        if (n->op==QK || n->op==SV)
+            for (int j=0;j<n->np;j++) {
+                int p=n->pred[j];
+                if (dag[p].op==K || dag[p].op==V) reader[p]=i;
+            }
         ndev[i]=0;
         if (n->op>=AR_O) {
             allowed[i][ndev[i]++]=HOST;
@@ -507,6 +576,23 @@ void init(const I *meta, double read_us, const Node *nodes, int count, int B, in
         R->peak[d]=used[d];
     }
 }
+/* LRU 来自 ServingEnv.prime，而非 DAG 的拓扑顺序。 */
+void serving_layout(const Wave *waves,const I (*warmup)[3],int count,int prompt) {
+    prompt_length=prompt;
+    layout=waves;
+    for (int d=0;d<8;d++) if (valid(d)) {
+        used[d]=R->peak[d]=0;
+        wt[d][MAXW].prev=wt[d][MAXW].next=MAXW;
+        for (int i=0;i<MAXW;i++) wt[d][i].prev=-1;
+    }
+    for (int j=0;j<count;j++) {
+        int d=warmup[j][0],id=warmup[j][1];
+        I size=warmup[j][2];
+        assert(wt[d][id].size==size);
+        warm(d,id,size);
+        R->peak[d]=used[d];
+    }
+}
 void release(void) {
     for (int d=0;d<8;d++) if (valid(d)) {
         I total=0;
@@ -517,11 +603,180 @@ void release(void) {
     }
     free(pages); free(streams); free(skip);
 }
-static void fixed(int side) {
-    for (int i=0;i<nn;i++) {
-        int shard=dag[i].shard<0?0:dag[i].shard;
-        submit(i,dag[i].op>=AR_O?HOST:side?4+shard:npu(shard));
+/* 1N4P 的选择和执行分开。仍逐节点打分，只对已经选中的分片做 TP 组准入。
+   一次算子的全部分片先完成空间回收，再由共享的 Host 端口依次发送。
+   各 rank 数据到达即可计算，下一次驱逐仍须等待此前的消费者和 DMA。 */
+static void load_group(int count,const int *devices,const int *ids,double *dates) {
+    I bytes[8]={0};
+    for (int j=0;j<count;j++) {
+        int d=devices[j],i=ids[j];
+        if (wt[d][i].prev<0) bytes[d]+=wt[d][i].size;
+        else {
+            unlink_w(wt[d],i);
+            tail_w(wt[d],i);
+        }
     }
+    /* 同一物理 NPU 的多个逻辑分片只发起一次加载。先准入整组，再开始传输。 */
+    int admitted=0;
+    for (int j=0;j<count;j++) {
+        int d=devices[j];
+        if (!bytes[d] || (admitted&(1<<d))) continue;
+        reserve(d,bytes[d]);
+        R->miss++;
+        for (int k=j;k<count;k++) if (devices[k]==d && wt[d][ids[k]].prev<0)
+            tail_w(wt[d],ids[k]);
+        for (int k=j+1;k<count;k++) if (devices[k]==d) dates[j]=mx(dates[j],dates[k]);
+        admitted|=1<<d;
+    }
+    for (int j=0;j<count;j++) {
+        int d=devices[j];
+        if (!bytes[d]) continue;
+        dates[j]=transfer(HOST,d,bytes[d],dates[j],WEIGHT,1);
+        for (int k=j+1;k<count;k++) if (devices[k]==d) dates[k]=dates[j];
+        bytes[d]=0;
+    }
+}
+static void execute_layout(int fixed) {
+    I space[8]={0};
+    int uniform=-1;
+    for (int i=0;i<nn;i++) {
+        const Node *n=dag+i;
+        if (fixed>=0) placement[i]=n->op>=AR_O?HOST:fixed?4+(n->shard<0?0:n->shard):0;
+        int d=placement[i],side=d/4;
+        if (d==HOST || inactive(n) || bookkeeping(n->op)) continue;
+        if (uniform<0) uniform=side;
+        else if (side!=uniform) uniform=2;
+        I bytes=cost->ws[side][n->op==QK?2:n->op==SV?1:n->op==HEAD?3:0];
+        if (bytes>space[d]) space[d]=bytes;
+    }
+    for (int d=0;d<8;d++) if (space[d]>ws[d]) {
+        reserve(d,space[d]-ws[d]);
+        ws[d]=space[d];
+    }
+    double values=0;
+    int seen=0;
+    for (const Wave *w=layout;seen<nn;w++) {
+        int first=w->id[0],op=dag[first].op;
+        seen+=w->count;
+        if (op==O) unpin();
+        if (op>=AR_O) {
+            state[first].end=ring(first,1);
+            tail=mx(tail,state[first].end);
+            continue;
+        }
+        if (inactive(dag+first) || bookkeeping(op)) {
+            for (int j=0;j<w->count;j++) {
+                int i=w->id[j];
+                state[i].end=execute(i,placement[i],1);
+                state[i].where=placement[i];
+            }
+            continue;
+        }
+        /* 整侧执行时每个 rank 都有一份未切分的残差和 Norm。 */
+        int replica=uniform==1 && dag[first].shard<0;
+        int count=replica?4:w->count;
+        double dates[4],end=0;
+        int devs[4],ids[4];
+        for (int j=0;j<count;j++) {
+            int i=ids[j]=replica?first:w->id[j];
+            int d=devs[j]=replica?4+j:placement[i];
+            dates[j]=input_time(i,d,1);
+            state[i].mask=0;
+        }
+        if (op==QK && uniform<2) {
+            double ready=values-cost->first_score[uniform];
+            for (int j=0;j<count;j++) dates[j]=mx(dates[j],ready);
+        }
+        if (dag[first].weight) load_group(count,devs,ids,dates);
+        for (int j=0;j<count;j++) {
+            int d=devs[j];
+            dates[j]=mx(mx(dates[j],fence),dev[d].available)+cost->us[d/4][dag[first].col];
+            if (op==Q || op==K) dates[j]-=cost->norm[d/4][op-Q];
+            dev[d].available=dates[j];
+            end=mx(end,dates[j]);
+        }
+        tail=mx(tail,end);
+        if (qk_norm && (op==Q || op==K)) {
+            int norm[4],unique[4],k=0,mask=0;
+            double ready[4];
+            for (int j=0;j<count;j++) if (!(mask&(1<<devs[j]))) {
+                mask|=1<<devs[j];
+                unique[k]=devs[j]; norm[k]=normid(dag+first); ready[k++]=end;
+            }
+            load_group(k,unique,norm,ready);
+            for (int j=0;j<k;j++) end=mx(end,ready[j]);
+            /* K 的加载可与 Q 的归一化重叠。加载完成前不得执行相应后处理。 */
+            for (int j=0;j<count;j++) {
+                int d=devs[j];
+                dev[d].available=mx(end,dev[d].available)+cost->norm[d/4][op-Q];
+            }
+            for (int j=0;j<k;j++) end=mx(end,dev[unique[j]].available);
+            tail=mx(tail,end);
+        }
+        for (int j=0;j<count;j++) {
+            int i=ids[j],d=devs[j];
+            State *v=state+i;
+            v->where=placement[i];
+            v->mask|=1<<d;
+            v->copy[d]=v->end=(uniform<2 || (qk_norm && (op==Q || op==K)))?end:dates[j];
+            if (op==K || op==V) append(dag+i,d);
+        }
+        if (op==K || op==V) {
+            /* 与 Forward._execute 一致，K 在 V 之前完成缺页申请。只复制目标侧缺失的行。 */
+            I bytes[4];
+            for (int j=0;j<count;j++) {
+                int k=reader[ids[j]];
+                bytes[j]=ensure(dag+k,placement[k],1);
+            }
+            double complete=end;
+            for (int j=0;j<count;j++) if (bytes[j]) {
+                int i=ids[j],d=placement[reader[i]];
+                state[i].end=transfer(peer(dag[i].shard,d),d,bytes[j],state[i].end,op==K?COPY_K:COPY_V,1);
+                complete=mx(complete,state[i].end);
+            }
+            if (uniform<2)
+                for (int j=0;j<count;j++) state[ids[j]].end=complete;
+            if (op==V) values=complete;
+        }
+    }
+    if (fixed>=0) {
+        for (int i=0;i<nn;i++) {
+            int d=placement[i];
+            if (trace) trace[submitted+i]=(i<<4)|(inactive(dag+i)?15:d);
+            if (d!=HOST && !inactive(dag+i)) R->choices[step->dec][dag[i].op][d/4]++;
+        }
+    }
+    R->commits+=nn;
+    submitted+=nn;
+}
+static void fixed_range(int side,int lo,int hi) {
+    if (layout) { execute_layout(side); return; }
+    for (int i=lo;i<hi;i++) {
+        int shard=dag[i].shard<0?0:dag[i].shard;
+        int placement=fixed_sides?fixed_sides[i]:side;
+        submit(i,dag[i].op>=AR_O?HOST:placement?4+shard:npu(shard));
+    }
+}
+
+/* 同一个调度批只调用一次 start/finish。两份 DAG 在同一段共用设备和端口，
+   发出完整残差后才切换到下一段。分支只用于 PD，逐节点 Bifocal 保持原样。 */
+void run_mixed_pd(const Step *batch_row,const Step *prefill,const Cost *pc,
+                  const Step *decode,const Cost *dc,uint32_t *record) {
+    assert((group || layout) && !fixed_sides);
+    mixed_pd=batch_row;
+    start_step(pc,batch_row,record);
+    for (int i=0;i<nn;i++) lanes[1][i].remaining=dag[i].np;
+    int lo=0;
+    for (int i=0;i<nn;i++) if (boundary[i] || i==nn-1) {
+        step=decode; cost=dc; state=lanes[1];
+        fixed_range(1,lo,i+1);
+        step=prefill; cost=pc; state=lanes[0];
+        fixed_range(0,lo,i+1);
+        lo=i+1;
+    }
+    step=batch_row;
+    finish_step();
+    mixed_pd=NULL;
 }
 
 /* 与 scheduler_bifocal.py 的 H 步打分逐节点对照。
@@ -689,8 +944,26 @@ static void schedule(void) {
 void begin(const Cost *table,const Step *rows,uint32_t *record) {
     rank_queue=0;
     start_step(table,rows,record);
+    if (layout) {
+        actual=R; R=&trial;
+        memset(R,0,sizeof(*R));
+        planning=1;
+    }
 }
-void finish(void) { finish_step(); }
+void finish(void) {
+    if (planning) {
+        planning=0;
+        R=actual;
+        R->scores+=trial.scores;
+        for (int phase=0;phase<2;phase++)
+            for (int op=0;op<19;op++)
+                for (int side=0;side<2;side++)
+                    R->choices[phase][op][side]+=trial.choices[phase][op][side];
+        start_step(cost-step->idx,step,NULL);
+        execute_layout(-1);
+    }
+    finish_step();
+}
 double event(int i,int d,int commit) { return commit?submit(i,d):execute(i,d,0); }
 double price(int i,int d) { return service(i,d); }
 double clock_us(int d) { return dev[d].available; }
@@ -700,7 +973,14 @@ void run(const Cost *table,const Step *steps,int count,const double *cfg,const d
     assert(depth<=MAXH);
     rng=randoms;
     for (int t=0;t<count;t++) {
-        begin(table,steps+t,records?records+t*nn:NULL);
+        const Step *row=group?&((const PipelineStep *)steps)[t].step:steps+t;
+        if (layout && (!depth || (!row->dec && cfg[3]))) {
+            start_step(table,row,records?records+t*nn:NULL);
+            execute_layout(row->dec);
+            finish_step();
+            continue;
+        }
+        begin(table,row,records?records+t*nn:NULL);
         draws=0;
         /* 同时到达、等长请求。使用本步仍在运行的最长剩余 Decode 预算。 */
         int rem=1;
@@ -711,8 +991,8 @@ void run(const Cost *table,const Step *steps,int count,const double *cfg,const d
             }
         }
         alpha=cfg[2]*(1.0/rem-1.0);
-        if (!depth || (!step->dec && cfg[3])) fixed(step->dec);
+        if (!depth || (!step->dec && cfg[3])) fixed_range(step->dec,0,nn);
         else schedule();
-        finish_step();
+        finish();
     }
 }

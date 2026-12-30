@@ -101,6 +101,21 @@ def bifocal_evaluator(params, batch, prompt_length, reservation, environment, mo
     return evaluator
 
 
+def original_step(lib, ev, meta, nodes, profile, row, ptr, length, params):
+    sc = ev.initial.scheduler
+    # profile 是已经选出的单行。不能让 begin 再按旧表索引偏移一次。
+    step = row.copy()
+    step[0] = 0
+    lib.begin(profile.ctypes.data,step.ctypes.data,ptr)
+    sc.attach(lib,meta,nodes,profile)
+    sc.batch = int(row[1])
+    sc.seq_len = int(max(row[8:6+3*sc.batch:3]))+1
+    sc.set_decode_context(cur_token_idx=0, total_decode_tokens=length-1-int(min(row[8:6+3*sc.batch:3])),
+                          cfg={"decode_amort_alpha":params["amort_alpha"]})
+    sc.schedule(ev.compiler.dag,"decode" if row[2] else "prefill")
+    lib.finish()
+
+
 def original(directory, case, params, *, engine="native", record=None, indices=None):
     """默认全程走 Python 原版打分。仅抽查时才用批量核推进未指定的步骤。"""
     s,m,b,p,d = case
@@ -126,14 +141,7 @@ def original(directory, case, params, *, engine="native", record=None, indices=N
             if j==n:
                 break
             row = steps[j]
-            lib.begin(table.ctypes.data,row.ctypes.data,plan[j].ctypes.data if plan is not None else None)
-            sc.attach(lib,meta,nodes,table[row[0]])
-            sc.batch = int(row[1])
-            sc.seq_len = int(max(row[8:6+3*sc.batch:3]))+1
-            sc.set_decode_context(cur_token_idx=0, total_decode_tokens=p+d-1-int(min(row[8:6+3*sc.batch:3])),
-                                  cfg={"decode_amort_alpha":params["amort_alpha"]})
-            sc.schedule(ev.compiler.dag,"decode" if row[2] else "prefill")
-            lib.finish()
+            original_step(lib,ev,meta,nodes,table[row[0]],row,plan[j].ctypes.data if plan is not None else None,p+d,params)
             start=j+1
 
     result = simulate(directory,case,params,engine=engine,record=record,reference=run)

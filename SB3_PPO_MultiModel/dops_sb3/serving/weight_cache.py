@@ -1,17 +1,11 @@
 """Per-side LRU of device-local shards and per-device weight access counts."""
 from collections import Counter, OrderedDict
 
-WEIGHTS = ("Q", "K", "V", "O", "W1", "W3", "W2")
-
 
 class WeightCache:
     def __init__(self):
         self.entries = [OrderedDict(), OrderedDict()]
         self.access = Counter()
-
-    def residency(self, layers):
-        return [sum((layer, op) in cache for layer in range(layers))/layers
-                for cache in self.entries for op in WEIGHTS]
 
     def hit(self, side, key, devices):
         cache = self.entries[side]

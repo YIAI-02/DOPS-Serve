@@ -6,7 +6,8 @@ from pathlib import Path
 
 from .execution import HARDWARE, ROOT, ensure_new_output, environment_path, make_evaluator, model_shapes, workload_key
 from .train import write_json
-from .serving.env import prepare_workloads, serving_baselines
+from .serving.env import prepare_workloads, serving_baselines, check_pipeline_baselines
+from .serving.batch_queue import require_native
 
 
 def _start_worker(environment, options):
@@ -26,6 +27,8 @@ def prepare(config, out, workers, hardware):
     if out.exists():
         raise FileExistsError(out)
     spec = json.loads(config.read_text())
+    if hardware=="system2_scale":
+        require_native(spec.get("serving"))
     prepare_workloads(spec)
     workloads = spec["train"] + spec["heldout"]
     for w in workloads:
@@ -40,6 +43,7 @@ def prepare(config, out, workers, hardware):
         for key, values in pool.imap_unordered(_run, ordered):
             results[key] = values
             print(f"{len(results)}/{len(workloads)} {key}", flush=True)
+    check_pipeline_baselines(results, spec["serving"])
     write_json(out, {"environment": json.loads((ROOT / environment).read_text()),
                      "serving": spec["serving"],
                      "model_shapes": model_shapes(workloads),

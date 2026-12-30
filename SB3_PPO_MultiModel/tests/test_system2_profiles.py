@@ -43,10 +43,10 @@ def test_system2_profiles(hardware,model,npu,stages):
     baselines = serving_baselines(ev,w,opts)
     pd = baselines["prefill_npu_decode_pim"]
     assert pd["weight_load_B"]==0
-    env = ServingEnv(variant="C10",environment=path,workloads=[w],serving=opts,evaluators={model:ev},
+    env = ServingEnv(variant="C9",environment=path,workloads=[w],serving=opts,evaluators={model:ev},
                      normalizations={}, reward_normalizations={workload_key(w):pd["latency_s"]})
     state,_ = env.reset()
-    assert state.shape==(11,)
+    assert state.shape==(10,)
     env.step([0]*9)
     _,_,done,_,info=env.step([1]*9)
     assert done and info["speedup"]==pytest.approx(1.)
@@ -73,10 +73,38 @@ def test_npu_decode_projection_bandwidth(hardware,model):
                     projection = name not in ("QK","SV")
                     rate = .8 if decode and side==0 and projection else .9
                     assert mem == pytest.approx((rd+wr+node.weight_size)/(dev.mem_bw_GBs*2**30*rate))
+                    if side or not projection:
+                        rate_compute = f.cost.matmul_utilization[dev.type]["compute"]
+                        flops = f.cost.estimate_flops(node,1,1,phase)
+                        assert compute == pytest.approx(flops/(dev.tflops*1e12*rate_compute))
                     if projection:
                         us,_ = profile(name.removeprefix("FFN_"),side,1)
                         repeats = 4//len(f.hw.devices(side))
                         assert us == pytest.approx(1e6*repeats*(max(mem,compute)+launch))
+
+
+@pytest.mark.parametrize("model,op,m,cycles", [
+    ("qwen3-4b", "W1", 1, 146738),
+    ("qwen3-4b", "LM_HEAD", 4, 2508071),
+    ("qwen3-14b", "W3", 4, 347840),
+    ("qwen3-14b", "W2", 64, 269970 + (299198-269970)*48/112),
+    ("123b", "W2", 128, 2998787),
+    ("123b", "W2", 512, 3363290),
+    ("405b", "W2", 16, 52722521),
+    ("405b", "W1", 128, 6994217),
+    ("405b", "W2", 128, 53248469),
+    ("405b", "W2", 256, 53764807),
+    ("405b", "W2", 257, 10200786),
+    ("405b", "W1", 129, 4152789),
+])
+def test_npu_projection_cycles(model,op,m,cycles):
+    from dops_sb3.serving.request_scheduler import Row
+    hardware = "system2_lut32" if model.startswith("qwen") else "system2_scale"
+    f = Forward(make_evaluator(model,environment=HARDWARE[hardware]))
+    rows = [Row(str(i),128,1,True) for i in range(m)] if m<=16 else [Row("r",0,m,False)]
+    decode = {r.request_id for r in rows} if m<=16 else set()
+    us,_ = f.profile(rows,decode)(op,0,m)
+    assert us == pytest.approx((cycles/1068+1)*(4//f.hw.npu_tp))
 
 
 def test_profile_workloads():

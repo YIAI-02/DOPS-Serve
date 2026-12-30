@@ -9,7 +9,7 @@ import numpy as np
 
 from ..execution import HARDWARE, QWEN3, SCALE_MODELS, ROOT, make_evaluator
 from .forward import Forward
-from .request_scheduler import Request, RequestScheduler, Row
+from .request_scheduler import Request, RequestScheduler, Row, microbatches
 
 LENGTHS = (128, 512, 1024, 2048, 4096)
 OPS = ("LN", "Q", "K", "V", "QK", "Softmax", "SV", "O", "Add", "LN2",
@@ -17,34 +17,46 @@ OPS = ("LN", "Q", "K", "V", "QK", "Softmax", "SV", "O", "Add", "LN2",
 # 最后一层只对当次实际出 token 的行计算 FFN 和输出投影。
 TAIL = ("Add", "LN2", "W3", "W1", "SwiGLU", "W2", "LM_HEAD", "AllReduce_FFN")
 COLUMNS = OPS + TAIL
+PROFILE_WIDTH = 4*len(COLUMNS)+6+8
 
 
-def traces(out):
-    spec = json.loads((ROOT / "configs/fast_qwen3_288.json").read_text())["serving"]
+def traces(out, pipeline=None, *, cases_grid=None):
+    grid = "fast_scale_288" if pipeline else "fast_qwen3_288"
+    prefix = "scale_" if pipeline else ""
+    limit = pipeline["microbatches"] if pipeline else 1
+    spec = json.loads((ROOT / f"configs/{grid}.json").read_text())["serving"]
+    spec.pop("pipeline", None)
     if not spec.pop("warm"):
         raise ValueError("Bifocal requires warm serving")
     shapes, steps, cases = {}, [], []
-    for b, p, d in product((1, 4, 8, 16), LENGTHS, LENGTHS):
+    for b, p, d in cases_grid or product((1, 4, 8, 16), LENGTHS, LENGTHS):
         queue = RequestScheduler([Request(str(i), 0, p, d) for i in range(b)], **spec)
         begin = len(steps)
         while queue.pending:
             # 全部同时到达，无需用模拟时钟判断后续到达。混合批次沿用先 Decode 再 Prefill。
             rows = queue.select(0)
-            for dec in (True, False):
-                part = [r for r in rows if (r.history >= p) == dec]
-                if not part:
+            for phase in ((True, False) if pipeline else (None,)):
+                # 仅历史 PP 波次拆相位。1N4P 保留原生调度批和各行的阶段。
+                selected = rows if phase is None else [r for r in rows if (r.history >= p) == phase]
+                if not selected:
                     continue
-                key = dec, tuple((r.tokens, r.history, r.output) for r in part)
-                idx = shapes.setdefault(key, len(shapes))
-                finish = queue.complete(part, 0)
-                steps.append([idx, len(part), int(dec), sum(r.tokens for r in part),
-                              sum(r.output for r in part), sum(1 << int(i) for i in finish),
-                              *[x for r in part for x in (int(r.request_id), r.tokens, r.history)],
-                              *([0]*3*(16-len(part)))])
+                for micro, part in enumerate(microbatches(selected, limit)):
+                    decode = tuple(str(j) for j,r in enumerate(part) if r.history >= p)
+                    dec = len(decode) == len(part)
+                    key = dec, tuple((r.tokens, r.history, r.output) for r in part), decode
+                    idx = shapes.setdefault(key, len(shapes))
+                    finish = queue.complete(part, 0)
+                    step = [idx, len(part), int(dec), sum(r.tokens for r in part),
+                            sum(r.output for r in part), sum(1 << int(i) for i in finish),
+                            *[x for r in part for x in (int(r.request_id), r.tokens, r.history)],
+                            *([0]*3*(16-len(part)))]
+                    if pipeline:
+                        step.append(micro)
+                    steps.append(step)
         assert len(queue.results) == b
         cases.append((b, p, d, begin, len(steps)-begin))
-    np.save(out / "steps.npy", np.array(steps, dtype=np.int32))
-    (out / "cases.json").write_text(json.dumps(cases))
+    np.save(out / (prefix+"steps.npy"), np.array(steps, dtype=np.int32))
+    (out / (prefix+"cases.json")).write_text(json.dumps(cases))
     return tuple(shapes)
 
 
@@ -80,19 +92,21 @@ def graph(ev):
     return ids, np.array(nodes, dtype=np.int32)
 
 
-def profile(f, dec, group, previous):
+def profile(f, dec, group, previous, decode_rows=None):
     rows = [Row(str(i), h, n, o) for i, (n, h, o) in enumerate(group)]
     t = sum(r.tokens for r in rows)
     outputs = sum(r.output for r in rows)
-    compute = f.profile(rows, {r.request_id for r in rows} if dec else set(), individual=True)
-    tab = np.zeros(4*len(COLUMNS)+8, dtype=np.float64)
-    npu, pim, rd, wr = tab[:-8].reshape(4, -1)
+    if decode_rows is None:
+        decode_rows = {r.request_id for r in rows} if dec else set()
+    compute = f.profile(rows, decode_rows, individual=True)
+    tab = np.zeros(PROFILE_WIDTH, dtype=np.float64)
+    npu, pim, rd, wr = tab[:-14].reshape(4, -1)
     for j, op in enumerate(COLUMNS):
         m = outputs if j >= len(OPS) else t
         if not m:
             continue
         attn = op in ("QK", "Softmax", "SV")
-        key = op, dec, m
+        key = op, dec, m, outputs if j >= len(OPS) else 0
         if not attn and key in previous:
             npu[j], pim[j], rd[j], wr[j] = previous[key]
             continue
@@ -113,6 +127,15 @@ def profile(f, dec, group, previous):
                     f.nodes[nid], m if dec else 1, 1 if dec else m, "decode" if dec else "prefill")
             previous[key] = npu[j], pim[j], rd[j], wr[j]
     for side in (0, 1):
+        if f.hw.npu_tp == 1:
+            if f.cycles:
+                tab[-14+2*side:-12+2*side] = [f.measured_us(op+"_norm_rope", side, t) for op in ("Q","K")]
+            # QK 和 Softmax 首行完成后才需要 V。等待缺页时其余请求不能越过第一行。
+            if f.per_request:
+                first = rows[0].tokens, rows[0].history, "0" in decode_rows
+                tab[-10+side] = sum(compute(op, side, t, first)[0] for op in ("QK", "Softmax"))
+            else:
+                tab[-10+side] = sum(compute(op, side, t)[0] for op in ("QK", "Softmax"))
         for k in range(4):
             tab[-8+4*side+k] = f.workspace_bytes(rows, side, k == 2, k == 1, k == 3)
     return tab
@@ -138,13 +161,19 @@ def prepare(job):
                 npu_tp=hw.npu_tp, capacity=[hw.npu_bytes, hw.pim_bytes],
                 link=hw.bandwidth, launch=hw.launch, pim_read_us_B=1e6*f.cost.pim_read_time(1<<20, f.devices[1])/(1<<20),
                 devices=list(hw.npus)+[None]*(4-len(hw.npus))+list(hw.pims)+["COMM"], ids=ids)
+    if "npu_projection_cycles" in f.cost.fast_model:
+        meta["npu_projection_cycles"] = f.cost.fast_model["npu_projection_cycles"]
     if model in SCALE_MODELS:
         meta["qk_norm"] = False
+    if model in QWEN3:
+        meta["same_batch"] = hw.stages == 1
+        meta["embedding"] = [hw.embedding_bytes//r for r in (hw.npu_tp, hw.tp)]
     np.save(str(name)+"_nodes.npy", nodes)
     previous = {}
-    tab = np.stack([profile(f, dec, group, previous) for dec, group in shapes])
+    tab = np.stack([profile(f, dec, rows, previous, set(ds[0]) if ds else None)
+                    for dec, rows, *ds in shapes])
     if model in SCALE_MODELS:
-        stage_budget(meta, ev.config, nodes, tab, json.loads((out/"cases.json").read_text()), f.shape.vocab_size)
+        stage_budget(meta, ev.config, nodes, tab, json.loads((out/"scale_cases.json").read_text()), f.shape.vocab_size)
     name.with_suffix(".json").write_text(json.dumps(meta))
     np.save(name, tab)
     print(name, len(ids), len(tab), flush=True)
@@ -181,7 +210,8 @@ def stage_budget(meta, cfg, nodes, table, cases, vocab):
             bounds.append(dict(stage=stage,side=side,weights=size,embedding=embed//ranks,
                                kv=kv//ranks,arena=arena,bound=total,capacity=limit))
     # 无跨段交错、无驱逐时，可复用每组的局部设备时钟，按 layer 区分全部缓存键。
-    meta.update(stage_bounds=bounds, layers_per_stage=width, stages=stages,
+    # 多微批只能复用按层索引的缓存。每段和段间链路的完成时间需要单独维护。
+    meta.update(stage_bounds=bounds, layers_per_stage=width, stages=stages, microbatches=pp["microbatches"],
                 capacity=[n*stages for n in meta["capacity"]])
 
 
@@ -192,6 +222,8 @@ if __name__ == "__main__":
     shapes = traces(out)
     print(len(shapes), flush=True)
     jobs = [(out, s, m, shapes) for s, m in product((1, 2), QWEN3)]
-    jobs.extend((out, 2, m, shapes) for m in SCALE_MODELS)
+    scale = json.loads(hardware_file(out.parent, 2, SCALE_MODELS[0]).read_text())
+    groups = traces(out, scale["pipeline"])
+    jobs.extend((out, 2, m, groups) for m in SCALE_MODELS)
     with ProcessPoolExecutor(7) as pool:
         list(pool.map(prepare, jobs))

@@ -14,6 +14,7 @@ class Hardware:
     stages: int = 1
     layers_per_stage: int = 0
     embedding_bytes: int = 0
+    microbatches: int = 1
 
     @classmethod
     def from_evaluator(cls, ev):
@@ -25,7 +26,8 @@ class Hardware:
         pp = ev.config.get("pipeline", {})
         embedding = 2*ev.shape.dim*ev.shape.vocab_size if pp else 0
         return cls(c.npus, c.pims, *capacities, hw["link_bw_GBs"], hw["link_defaults"]["latency_us"],
-                   pp.get("stages", 1), pp.get("layers_per_stage", 0), embedding)
+                   pp.get("stages", 1), pp.get("layers_per_stage", 0), embedding,
+                   pp.get("microbatches", pp.get("stages", 1)))
 
     def devices(self, side):
         return self.pims if side else self.npus
@@ -40,12 +42,38 @@ class Hardware:
 
 
 class Timeline:
-    def __init__(self, hw, start=0):
+    def __init__(self, hw, start=0, *, shared=None):
         self.hw = hw
         self.start = self.fence = start
         self.compute = dict.fromkeys(hw.npus + hw.pims, start)
         self.tx, self.rx = {}, {}
         self.busy, self.bytes = Counter(), Counter()
+        self.completions = []
+        self.spans = []
+        if shared is not None:
+            self.clocks = shared.clocks
+            self.link_tx, self.link_rx = shared.link_tx, shared.link_rx
+        elif hw.stages > 1:
+            self.clocks = [(self.compute.copy(), {}, {}) for _ in range(hw.stages)]
+            self.link_tx, self.link_rx = {}, {}
+
+    def enter_stage(self, stage, arrival):
+        # 取上游传输完成与本段上一微批释放设备两者中较晚的时间。发送端口独立排队。
+        self.stage = stage
+        self.compute, self.tx, self.rx = self.clocks[stage]
+        self.fence = arrival
+        self.stage_start = self.fence = self.end
+
+    def leave_stage(self):
+        self.spans.append(dict(microbatch=len(self.completions), stage=self.stage,
+                               start_us=self.stage_start, end_us=self.end))
+
+    def handoff(self, size, ready):
+        self.leave_stage()
+        next_stage = self.stage + 1
+        arrival = self.transfer(f"stage{self.stage}", f"stage{next_stage}", size, ready, "pipeline")
+        self.enter_stage(next_stage, arrival)
+        return self.fence
 
     @property
     def end(self):
@@ -54,9 +82,10 @@ class Timeline:
     def transfer(self, src, dst, size, ready, kind):
         if not size or src == dst:
             return ready
-        begin = max(ready, self.fence, self.tx.get(src, self.start), self.rx.get(dst, self.start))
+        tx, rx = (self.link_tx, self.link_rx) if kind == "pipeline" else (self.tx, self.rx)
+        begin = max(ready, self.fence, tx.get(src, self.start), rx.get(dst, self.start))
         end = begin + self.hw.launch + size / (1000 * self.hw.bandwidth)
-        self.tx[src] = self.rx[dst] = end
+        tx[src] = rx[dst] = end
         self.bytes[kind] += size
         return end
 

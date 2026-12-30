@@ -1,9 +1,9 @@
 {
   "system2_lut32_4b": {
     "Bifocal": {
-      "h": 6,
-      "gamma": 0.6,
-      "rank_first_decode": false,
+      "h": 3,
+      "gamma": 0.1,
+      "rank_first_decode": true,
       "fixed_prefill": false,
       "eta": 0,
       "lambda": 0,
@@ -13,9 +13,9 @@
   },
   "system2_lut32_14b": {
     "Bifocal": {
-      "h": 6,
-      "gamma": 0.6,
-      "rank_first_decode": false,
+      "h": 3,
+      "gamma": 0.25,
+      "rank_first_decode": true,
       "fixed_prefill": false,
       "eta": 0,
       "lambda": 0,
@@ -25,8 +25,8 @@
   },
   "system2_scale_405b": {
     "Bifocal": {
-      "h": 2,
-      "gamma": 0.25,
+      "h": 1,
+      "gamma": 0,
       "rank_first_decode": true,
       "fixed_prefill": false,
       "eta": 0,
@@ -39,7 +39,7 @@
     "Bifocal": {
       "h": 2,
       "gamma": 0.25,
-      "rank_first_decode": true,
+      "rank_first_decode": false,
       "fixed_prefill": false,
       "eta": 0,
       "lambda": 0,

@@ -10,7 +10,7 @@ from dops_sb3 import train as trainer
 from dops_sb3.verify_run import verify_run
 
 
-@pytest.mark.parametrize("variant", ["C8", "C22"])
+@pytest.mark.parametrize("variant", ["C7", "C9"])
 def test_completed_final_continues_optimizer_and_history(tmp_path, monkeypatch, variant):
     configs = tmp_path / "configs"
     configs.mkdir()

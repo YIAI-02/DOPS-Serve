@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#SBATCH --job-name=s2-c10
+#SBATCH --job-name=s2-c9
 #SBATCH --account=lab-8-3090
 #SBATCH --partition=IAI_SLURM_5090
 #SBATCH --qos=8gpu
@@ -22,7 +22,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONHASHSEED
 export PYTHONDONTWRITEBYTECODE=1 MPLCONFIGDIR="$root/logs/mpl_$job"
 mkdir -p "$MPLCONFIGDIR"
 py="$HOME/workspace/DOPSRT_SB3_PPO/.boya-venv/bin/python"
-variant=${1:?C8 or C10}
+variant=${1:?C7 or C9}
 seed=${SEED:-0}
 sampling=${SAMPLING:-cost}
 hardware=${HARDWARE:-system2_lut32}
@@ -31,7 +31,7 @@ case "$hardware" in
     system2_scale) grid=fast_scale_288 ;;
     *) echo "Unknown System 2 profile $hardware" >&2; exit 2 ;;
 esac
-n_envs=${N_ENVS:-64}
+n_envs=${N_ENVS:-128}
 args=(--variant "$variant" --hardware "$hardware" --seed "$seed" --sampling "$sampling" --n-envs "$n_envs" --hidden-size 64
       --ent-coef 0 --reward-baseline pd --model-heads --final-only)
 echo "$(date -Is) host=$(hostname) job=$job variant=$variant seed=$seed sampling=$sampling n_envs=$n_envs restart=${SLURM_RESTART_COUNT:-0}"

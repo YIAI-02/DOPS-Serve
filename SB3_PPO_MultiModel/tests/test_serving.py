@@ -8,7 +8,8 @@ import pytest
 
 from dops_sb3.execution import HARDWARE, QWEN3, ROOT, make_evaluator, workload_key
 from dops_sb3.serving.device_timeline import Hardware, Timeline
-from dops_sb3.serving.env import ServingEnv, decode_group_indices, prepare_workloads, serving_baselines
+from dops_sb3.serving.env import (ServingEnv, check_pipeline_baselines, decode_group_indices,
+                                    prepare_workloads, serving_baselines)
 from dops_sb3.serving.kv_cache import ROW_BYTES
 from dops_sb3.serving.memory_manager import CapacityError, MemoryManager
 from dops_sb3.serving.request_scheduler import Request, RequestScheduler, Row
@@ -67,9 +68,10 @@ def test_bulk_kv_matches_single_block_eviction_and_migration():
     assert results[0][1]["kv_migrations"] == 1
 
 
+@pytest.mark.parametrize("grid", ["fast_qwen3_288", "fast_scale_288"])
 @pytest.mark.parametrize("seed", [0, 1])
-def test_cost_group_128_coverage(seed):
-    workloads = json.loads((ROOT / "configs/fast_qwen3_288.json").read_text())["train"]
+def test_cost_group_128_coverage(seed, grid):
+    workloads = json.loads((ROOT / "configs" / f"{grid}.json").read_text())["train"]
     counts = Counter()
     for turn in range(9):
         seen = set()
@@ -145,7 +147,7 @@ def ev():
 
 
 def make_env(ev, w, *, pd=1., **options):
-    return ServingEnv(variant="C22", environment=None, workloads=[w], serving=options,
+    return ServingEnv(variant="C9", environment=None, workloads=[w], serving=options,
                       evaluators={QWEN3[0]:ev}, normalizations={workload_key(w):1.},
                       reward_normalizations={workload_key(w):pd})
 
@@ -159,7 +161,7 @@ def test_cold_and_hot_same_requests(ev):
     assert len(cold.memory.weights.entries[0]) == 398
     hot = make_env(ev, w)
     obs, _ = hot.reset()
-    np.testing.assert_array_equal(obs[-15:-1], np.ones(14))
+    np.testing.assert_allclose(obs[7:9], np.divide(hot.memory.used, hot.memory.capacity))
     assert not any(hot.memory.kv.blocks) and hot.warmup_us > 0 and hot.elapsed_s == 0
     _, _, done, _, info = hot.step(NPU)
     assert done and info["weight_load_B"] == 0 and 0 < hot.elapsed_s < cold.elapsed_s
@@ -195,7 +197,7 @@ def test_retry_rolls_back_failed_forward():
     env.initial[QWEN3[0]] = MemoryManager(tiny), 0
     env.reset()
     assert not env._advance(NPU)
-    assert env.elapsed_s == 0 and env._observation()[6] == pytest.approx(np.log1p(2))
+    assert env.elapsed_s == 0 and env._observation()[5] == pytest.approx(np.log1p(2))
     assert len(env.rows) == 1 and env.memory.used == [0,0] and not env.traffic
     env.reset()
     _, reward, done, _, info = env.step(NPU)
@@ -232,6 +234,73 @@ def test_trace_reward_and_first_output(ev):
     assert a["ttft_us"] == pytest.approx(end[0]-1000)
     assert a["tpot_us"] == pytest.approx((end[-1]-end[0])/2)
     assert not any(env.memory.kv.blocks) and not any(env.memory.workspace)
+
+
+def test_pd_mixed_single_commit_and_shared_clock(ev):
+    w = dict(model_variant=QWEN3[0], trace_id="mixed", requests=[
+        dict(request_id="a", arrival_ms=0, input_length=1, output_length=2),
+        dict(request_id="b", arrival_ms=0, input_length=2, output_length=1)])
+    opts = dict(chunk=1, warm=True)
+    prepare_workloads(dict(serving=opts, train=[w], heldout=[]))
+    env = make_env(ev, w, **opts)
+    env.reset(options={"pd": True})
+    env._advance(NPU)
+    assert env.decoding() == {"a"} and len(env.rows) == 2
+    clock = env.now
+    ends = [env.forward.execute([row], bits, env.memory.fork(), clock, dec).end
+            for row, bits, dec in zip(env.rows, (PIM, NPU), ({"a"}, set()))]
+    tl = env._advance(NPU)
+    assert tl.end == pytest.approx(max(ends))
+    assert tl.end < sum(ends)-clock
+    assert not env.rows and env.counts["forwards"] == 2
+    assert [r["finish_us"] for r in env.scheduler.results] == [tl.end, tl.end]
+    assert not any(env.memory.kv.blocks) and not any(env.memory.workspace)
+    assert env.traffic["kv_K"] == env.traffic["kv_V"] == ROW_BYTES * ev.shape.layer_num
+
+    rates = serving_baselines(ev, w, opts)
+    pd = rates["prefill_npu_decode_pim"]
+    assert pd["latency_s"] == env.elapsed_s
+    assert pd["pd_execution"] == "same_batch" and pd["phase_split"] is False
+    env = make_env(ev, w, pd=pd["latency_s"], **opts)
+    env.reset()
+    obs, reward, done, _, info = env.step(NPU)
+    assert done and info["forwards"] == 2
+    assert -reward == pytest.approx(rates["all_npu"]["latency_s"]/pd["latency_s"])
+    np.testing.assert_allclose(obs[:2], env.busy)
+    check_pipeline_baselines({"mixed": rates}, opts)
+    for wrong in (dict(phase_split=True), dict(stages=4), dict(latency_s=0)):
+        with pytest.raises(ValueError, match="same-batch PD"):
+            check_pipeline_baselines({"mixed": dict(rates, prefill_npu_decode_pim=dict(pd, **wrong))}, opts)
+    del pd["pd_execution"]
+    with pytest.raises(ValueError, match="same-batch PD"):
+        check_pipeline_baselines({"mixed": rates}, opts)
+
+
+def test_pd_mixed_second_group_failure_rolls_back(ev, monkeypatch):
+    w = dict(model_variant=QWEN3[0], trace_id="retry", requests=[
+        dict(request_id="a", arrival_ms=0, input_length=1, output_length=2),
+        dict(request_id="b", arrival_ms=0, input_length=2, output_length=1)])
+    prepare_workloads(dict(serving={"chunk":1}, train=[w], heldout=[]))
+    env = make_env(ev, w, chunk=1)
+    env.reset(options={"pd": True})
+    env._advance(NPU)
+    before = (env.now, env.memory.snapshot(), env.traffic.copy(), env.scheduler.history.copy())
+    execute = env.forward._execute
+
+    def fail_prefill(rows, bits, *args):
+        if not bits[0]:
+            raise CapacityError("no workspace")
+        execute(rows, bits, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.forward, "_execute", fail_prefill)
+        assert env._advance(NPU) is False
+    assert before == (env.now, env.memory.snapshot(), env.traffic, env.scheduler.history)
+    assert env.counts["forwards"] == env.counts["admission_deferrals"] == 1
+    assert [r.request_id for r in env.rows] == ["a"]
+    env._advance(NPU)
+    env._advance(NPU)
+    assert not env.scheduler.pending and env.counts["forwards"] == 3
 
 
 def test_full_pd_replay_and_chunked_history(ev):
@@ -275,7 +344,7 @@ def test_decode_group_coverage(seed):
 def test_decode_group_resume(ev, group_by):
     workloads = [dict(model_variant=QWEN3[0], batch=b, prefill_len=8, decode_len=d)
                  for d in (64,256) for b in (1,4)]
-    opts = dict(variant="C10", environment=None, workloads=workloads, serving={}, decode_group=(0,1,2), group_by=group_by,
+    opts = dict(variant="C9", environment=None, workloads=workloads, serving={}, decode_group=(0,1,2), group_by=group_by,
                 evaluators={QWEN3[0]:ev}, normalizations={}, checkpoint_episodes=True,
                 reward_normalizations={workload_key(w):1. for w in workloads})
     env = ServingEnv(**opts)
@@ -390,7 +459,7 @@ def test_pressure_reloads_real_weights(ev):
     assert env.memory.peak[1] <= f.hw.pim_bytes
 
 
-@pytest.mark.parametrize("variant,width", [("C8", 8), ("C10", 10), ("C22", 22)])
+@pytest.mark.parametrize("variant,width", [("C7", 7), ("C9", 9)])
 @pytest.mark.parametrize("scale", [False, True])
 def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width, scale):
     from dops_sb3.execution import SCALE_MODELS
@@ -404,20 +473,18 @@ def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width, scale):
                      evaluators={QWEN3[0]:ev}, normalizations={}, reward_normalizations={workload_key(w):1.})
     obs, _ = env.reset()
     assert obs.shape == (width + 1,)
-    np.testing.assert_allclose(obs[:8], [0, 0, 0, *np.log1p([0,32,2,4]), 0])
+    np.testing.assert_allclose(obs[:7], [0, 0, *np.log1p([0,32,2,4]), 0])
     bits = [0,1,0,0,1,0,0,1,0]
     after, reward, *_ = env.step(bits)
-    np.testing.assert_allclose(after[:8], [-reward, *env.busy, *np.log1p([32,32,2,4]), 1])
-    if variant == "C22":
-        np.testing.assert_array_equal(after[8:-1], np.ones(14))
-    if variant == "C10":
-        np.testing.assert_allclose(after[8:10], np.divide(env.memory.used, env.memory.capacity))
-        assert np.all(after[8:10] >= obs[8:10]) and np.any(after[8:10] > obs[8:10])
+    np.testing.assert_allclose(after[:7], [*env.busy, *np.log1p([32,32,2,4]), 1])
+    if variant == "C9":
+        np.testing.assert_allclose(after[7:9], np.divide(env.memory.used, env.memory.capacity))
+        assert np.all(after[7:9] >= obs[7:9]) and np.any(after[7:9] > obs[7:9])
     env.reward_normalizations[workload_key(w)] = 2.
     env.reset()
-    changed = env.step(bits)[0]
-    assert changed[0] == pytest.approx(after[0] / 2)
-    np.testing.assert_array_equal(after[1:], changed[1:])
+    changed, new_reward, *_ = env.step(bits)
+    assert new_reward == pytest.approx(reward / 2)
+    np.testing.assert_array_equal(after, changed)
 
     order = SCALE_MODELS if scale else QWEN3
     trained = PPO(ModelHeadPolicy, env, device="cpu", seed=0,
@@ -440,35 +507,35 @@ def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width, scale):
 
 
 @pytest.mark.parametrize("hardware", ["system1_lut32", "system2_lut32"])
-def test_c8_c10_same_segment_and_active_batch(hardware):
+def test_c7_c9_same_segment_and_active_batch(hardware):
     w = dict(model_variant=QWEN3[0], batch=8, prefill_len=129, decode_len=19)
     ev = make_evaluator(QWEN3[0], environment=HARDWARE[hardware])
     opts = dict(environment=HARDWARE[hardware], workloads=[w], serving={}, evaluators={QWEN3[0]:ev},
                 normalizations={}, reward_normalizations={workload_key(w):2.})
-    a, b = (ServingEnv(variant=v, **opts) for v in ("C8","C10"))
+    a, b = (ServingEnv(variant=v, **opts) for v in ("C7","C9"))
     x, y = a.reset()[0], b.reset()[0]
     assert len(a.rows) == 4
-    np.testing.assert_allclose(x[:8], [0,0,0,*np.log1p([0,129,19,8]),0])
-    np.testing.assert_array_equal(x[:8], y[:8])
-    ref = ServingEnv(variant="C8", **opts)
+    np.testing.assert_allclose(x[:7], [0,0,*np.log1p([0,129,19,8]),0])
+    np.testing.assert_array_equal(x[:7], y[:7])
+    ref = ServingEnv(variant="C7", **opts)
     ref.reset()
     cumulative = 0.
     for bits in [NPU] + [PIM, NPU]*4 + [PIM]:
         x, reward, done, _, info = a.step(bits)
         y, other, *rest = b.step(bits)
         assert other == reward and info == rest[-1]
-        np.testing.assert_array_equal(x[:8], y[:8])
-        np.testing.assert_allclose(y[8:10], np.divide(b.memory.used, b.memory.capacity))
+        np.testing.assert_array_equal(x[:7], y[:7])
+        np.testing.assert_allclose(y[7:9], np.divide(b.memory.used, b.memory.capacity))
         cumulative -= reward
-        assert x[0] == pytest.approx(cumulative)
+        assert cumulative == pytest.approx(a.elapsed_s / 2)
         start = ref.now
         busy = np.zeros(2)
         while ref.counts["forwards"] < a.counts["forwards"]:
             tl = ref._advance(bits)
             busy += [np.mean([tl.busy[d] for d in ranks]) for ranks in (tl.hw.npus, tl.hw.pims)]
-        np.testing.assert_allclose(x[1:3], busy/(ref.now-start))
+        np.testing.assert_allclose(x[:2], busy/(ref.now-start))
     assert done and not any(b.memory.workspace)
-    np.testing.assert_array_equal(y[8:10], b.reset()[0][8:10])
+    np.testing.assert_array_equal(y[7:9], b.reset()[0][7:9])
 
 
 def test_archived_simulator_timing():

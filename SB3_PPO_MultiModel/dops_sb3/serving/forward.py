@@ -3,6 +3,7 @@ from collections import Counter
 from copy import copy
 
 from .device_timeline import Hardware, Timeline
+from .request_scheduler import microbatches
 
 
 PROJECTIONS = ("Q", "K", "V", "O", "W1", "W2", "W3")
@@ -23,8 +24,13 @@ class Forward:
 
     def validate_pipeline(self, workloads, serving):
         # 只有单批顺序过段、各段能容纳完整双侧常驻副本时才允许折叠时钟。
+        # 多微批分别维护各段的时钟。按层标识权重和 KV，仍需逐段验证容量上界。
+        if type(self.hw.microbatches) is not int or self.hw.microbatches < 1:
+            raise ValueError("pipeline.microbatches must be a positive integer")
         if serving.get("budget",512) > 512 or serving.get("chunk",128) > 128 or any(
-                w["batch"] > 16 or w["prefill_len"]+w["decode_len"] > 8192 for w in workloads):
+                (max(r["input_length"]+r["output_length"] for r in w["requests"]) > 8192
+                 if "requests" in w and serving.get("pipeline") else
+                 w["batch"] > 16 or w["prefill_len"]+w["decode_len"] > 8192) for w in workloads):
             raise ValueError("The scale profile requires batch <=16, total length <=8192, budget <=512 and chunk <=128")
         hw, s = self.hw, self.shape
         h, q, kv = s.dim, s.n_heads*s.head_dim, s.n_kv_heads*s.head_dim
@@ -32,6 +38,9 @@ class Forward:
             weights = 2*(2*h*q + 2*h*kv + 3*h*s.ffn_dim)//ranks + 8*h
             cache = 4*kv*16*8192//ranks
             arena = 2*512*(4*h + 3*s.ffn_dim//ranks) + 2*8192*(640*(s.n_heads//ranks)+128)
+            if serving.get("pipeline"):
+                # 每跳最多各有 depth 份收、发残差，按每个 rank 存整份保守预留。
+                arena += 2*serving["pipeline"]["max_inflight"]*2*512*h
             if (weights+cache)*hw.layers_per_stage + hw.embedding_bytes//ranks + arena > size:
                 raise ValueError("Per-stage weight, KV and workspace bound exceeds device capacity")
 
@@ -141,15 +150,48 @@ class Forward:
         return profile
 
     def execute(self, rows, action, memory, now, decode):
-        hw, s = self.hw, self.shape
+        hw = self.hw
         tl = Timeline(hw, now)
-        for side, size in self.workspace(rows, action):
-            memory.activate(side, size, tl)
+        if hw.stages == 1:
+            # PD 仅在执行层分组。共用时钟和缓存，两个子图从同一批的入口时间开始。
+            groups = [(rows, action)]
+            if action is None:
+                groups = [([r for r in rows if (r.request_id in decode) == bool(side)], (side,)*9)
+                          for side in (1, 0)]
+            for part, bits in groups:
+                if not part:
+                    continue
+                for side, size in self.workspace(part, bits):
+                    memory.activate(side, size, tl)
+                dec = decode if part is rows else decode.intersection(r.request_id for r in part)
+                self._execute(part, bits, memory, now, dec, tl)
+            return tl
+
+        parts = list(microbatches(rows, hw.microbatches))
+        # 各段有独立的工作区，同一段的微批依次复用。管理器按同编号 rank 汇总。
+        arenas = [dict(self.workspace(part, action)) for part in parts]
+        for side in arenas[0]:
+            memory.activate(side, hw.stages * max(a[side] for a in arenas), tl)
+        profiles = {}
+        for part in parts:
+            tl.enter_stage(0, now)
+            dec = decode.intersection(r.request_id for r in part)
+            key = tuple((r.tokens, r.history, r.request_id in dec) for r in part)
+            if key not in profiles:
+                profiles[key] = self.profile(part, dec)
+            self._execute(part, action, memory, tl.fence, dec, tl, profiles[key])
+            tl.leave_stage()
+            tl.completions.append((part, tl.end))
+        return tl
+
+    def _execute(self, rows, action, memory, now, decode, tl, profile=None, *, stages=None, stage_only=False):
+        hw, s = self.hw, self.shape
         q, k, v, qk, sv, o, w1, w3, w2 = action
         tokens = sum(r.tokens for r in rows)
         outputs = sum(r.output for r in rows)
         width, hidden = s.n_heads*s.head_dim, s.dim
-        profile = self.profile(rows, decode)
+        if profile is None:
+            profile = self.profile(rows, decode)
 
         def run(op, side, m, ready, weight=None, row=None):
             us, size = profile(op, side, m, row)
@@ -179,7 +221,11 @@ class Forward:
             return tl.move(src, dst, 2*n, ready, "activation", split=split)
 
         residual, prev = now, q
-        for layer in range(s.layer_num):
+        first = tl.stage*hw.layers_per_stage if stage_only else 0
+        stop = min(first+hw.layers_per_stage,s.layer_num) if stage_only else s.layer_num
+        for layer in range(first,stop):
+            if stages is not None:
+                memory = stages[tl.stage]
             z = run("LN", prev, tokens, residual, "ATTN_NORM")
             inputs = {d:move(prev, d, tokens*hidden, z) for d in dict.fromkeys((q,k,v))}
             query = move(q, qk, tokens*width, run("Q", q, tokens, inputs[q]), True)
@@ -203,7 +249,7 @@ class Forward:
             # 最后一层只对实际出 token 的请求执行 FFN 和输出投影。
             m = outputs if layer == s.layer_num-1 else tokens
             if not m:
-                return tl
+                return
             skip = run("Add", o, m, max(proj, move(prev, o, m*hidden, residual)))
             z = run("LN", o, m, skip, "FFN_NORM")
             inputs = {d:move(o, d, m*hidden, z) for d in dict.fromkeys((w3,w1))}
@@ -212,11 +258,11 @@ class Forward:
             act = run("SwiGLU", w1, m, max(gate, move(w3, w1, m*s.ffn_dim, up, True)))
             down = run("W2", w2, m, move(w1, w2, m*s.ffn_dim, act, True))
             residual = run("Add", w2, m, max(down, move(o, w2, m*hidden, skip)))
-            if hw.stages > 1 and layer+1 < s.layer_num and (layer+1) % hw.layers_per_stage == 0:
-                stage = layer // hw.layers_per_stage
-                residual = tl.transfer(f"stage{stage}", f"stage{stage+1}", 2*m*hidden, residual, "pipeline")
+            if not stage_only and hw.stages > 1 and layer+1 < s.layer_num and (layer+1) % hw.layers_per_stage == 0:
+                residual = tl.handoff(2*m*hidden, residual)
             prev = w2
+        if stop < s.layer_num:
+            return
         layer = -1
         z = run("LN", w2, outputs, residual, "FINAL_NORM")
         run("LM_HEAD", w2, outputs, z)
-        return tl

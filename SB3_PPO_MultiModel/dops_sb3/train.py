@@ -24,7 +24,9 @@ from .env import SEGMENT_VARIANTS, PlacementEnv
 from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS, ROOT, SEGMENTS,
                         HARDWARE, QWEN3, SCALE_MODELS, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 from .model_head_policy import ModelHeadPolicy
-from .serving.env import STATE_FIELDS, ServingEnv, decode_interval, prepare_workloads, sampling_groups, serving_baselines
+from .serving.batch_queue import require_native
+from .serving.env import (STATE_FIELDS, ServingEnv, check_pipeline_baselines, decode_interval,
+                          prepare_workloads, sampling_groups, serving_baselines)
 
 
 def placement_env(*args, serving=None, **kwargs):
@@ -259,6 +261,10 @@ def train(args):
                 dict(model_variant=name, batch=4, prefill_len=128, decode_len=16) for name in (SCALE_MODELS if scale else QWEN3)
             ]
     serving = workload_config.get("serving") if workload_config else None
+    if workload_config and workload_config["train"][0].get("model_variant") in SCALE_MODELS:
+        require_native(serving)
+        if args.variant not in ("C7","C9") or reward_baseline != "pd":
+            raise ValueError("RLPlace scale training requires C7/C9 with same-batch PD")
     if sampling != "random" and (serving is None or args.n_envs < 2):
         raise ValueError("Grouped sampling requires parallel serving environments")
     if serving is not None:
@@ -271,15 +277,17 @@ def train(args):
                 or previous_experiment.get("decode_interval") != ServingEnv.interval_rule):
             raise ValueError("Cannot change sampling or Decode interval when resuming")
         if args.variant not in STATE_FIELDS or not model_heads:
-            raise ValueError("Use --variant C8, C10 or C22 --model-heads --reward-baseline pd with serving workloads")
+            raise ValueError("Use --variant C7 or C9 --model-heads --reward-baseline pd with serving workloads")
     if previous_path is not None and serving is not None and previous_experiment.get("decision_unit") != ServingEnv.decision_unit:
         raise ValueError("Cannot resume per-forward training with segment decisions")
-    if serving is None and args.variant == "C10":
-        raise ValueError("C10 requires serving workloads")
+    if serving is None and args.variant in STATE_FIELDS:
+        raise ValueError("C7/C9 require serving workloads")
     if previous_path is not None and serving is not None and previous_experiment.get("state_fields") != list(STATE_FIELDS[args.variant]):
         raise ValueError("Cannot resume a model using a different observation layout")
     if previous_path is not None and previous_experiment.get("serving") != serving:
         raise ValueError("Cannot change serving, warmup or scheduler settings when resuming")
+    if previous_path is not None and serving is not None:
+        check_pipeline_baselines(json.loads((previous_path / "baselines.json").read_text()), serving)
     variant_name = workload_config["train"][0].get("model_variant") if workload_config else None
     environment = environment_path(getattr(args, "hardware", None), variant_name)
     if serving is not None:
@@ -390,6 +398,7 @@ def train(args):
     if model_heads:
         experiment["model_id_order"] = list(model_order)
     if serving is not None:
+        experiment["method"] = "RLPlace"
         experiment.update(episode_unit="arrival trace", serving=serving, requested_timesteps=config["total_timesteps"],
                           evaluation_interval_steps=config["eval_freq"], decision_unit=ServingEnv.decision_unit,
                           state_fields=STATE_FIELDS[args.variant], sampling=sampling,
@@ -432,9 +441,12 @@ def train(args):
         else:
             comparisons = {workload_key(w): baselines(evaluators[w.get("model_variant")], None, 0, args.seed, w["prefill_len"], w["batch"],
                                                       w.get("decode_len", DECODE_LENGTH), refresh_cap) for w in all_workloads}
+        check_pipeline_baselines(comparisons, serving)
         normalization = {key: values["all_npu"]["latency_s"] for key, values in comparisons.items()}
         reward_key = "prefill_npu_decode_pim" if reward_baseline == "pd" else "all_npu"
         reward_normalization = {key: values[reward_key]["latency_s"] for key, values in comparisons.items()}
+        if serving is not None:
+            normalization = reward_normalization
         eval_base = placement_env(evaluator, serving=serving, variant=args.variant, environment=environment,
                                   workloads=all_workloads, normalizations=normalization,
                                  max_refresh_interval=refresh_cap, evaluators=evaluators,
@@ -616,7 +628,7 @@ def train(args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True, help="New output directory")
-    parser.add_argument("--variant", choices=("A", "B", *SEGMENT_VARIANTS, "C10"), default="A")
+    parser.add_argument("--variant", choices=("A", "B", *SEGMENT_VARIANTS, *STATE_FIELDS), default="A")
     parser.add_argument("--hidden-size", type=int, help="Width of both hidden layers in each actor and critic")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--sampling", choices=("random", "decode", "cost"), default="random",
@@ -627,7 +639,7 @@ def main():
     parser.add_argument("--total-timesteps", type=int, help="Override formal training budget")
     parser.add_argument("--hardware", choices=HARDWARE, help="Fast TP4 hardware (default system1_lut32)")
     parser.add_argument("--workloads", type=Path,
-                        help="C8/C10/C22 default: fast_qwen3_288.json or fast_scale_288.json, two short traces with --smoke")
+                        help="C7/C9 default: fast_qwen3_288.json or fast_scale_288.json, two short traces with --smoke")
     parser.add_argument("--fixed-baselines", type=Path, help="Reuse fixed-policy replays from the same environment and workloads")
     parser.add_argument("--reward-baseline", choices=("all_npu", "pd"), default="all_npu",
                         help="Reward denominator. Serving uses PD for both reward and elapsed time.")
@@ -647,7 +659,7 @@ def main():
                               help="Recover completed PPO updates in a new directory; reinitialize sampling")
     args = parser.parse_args()
     if args.workloads is None and args.variant not in STATE_FIELDS:
-        parser.error("Choose --variant C8, C10 or C22 for Fast serving, or provide explicit --workloads")
+        parser.error("Choose --variant C7 or C9 for Fast serving, or provide explicit --workloads")
     train(args)
 
 
