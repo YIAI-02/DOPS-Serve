@@ -1,0 +1,7 @@
+job,partition,method,variant,seed,ent_coef,n_envs,n_steps,total_timesteps,reward_baseline,out,log
+216363_1,IAI_SLURM_5090,multihead,C,0,0,64,36,1002240,pd,DOPS-Serve-multihead/SB3_PPO_MultiModel/runs/ent0_env64/C/seed0,logs/216363_1.out
+216363_2,IAI_SLURM_5090,multihead,A,1,0,64,36,1002240,pd,DOPS-Serve-multihead/SB3_PPO_MultiModel/runs/ent0_env64/A/seed1,logs/216363_2.out
+216363_6,IAI_SLURM_5090,multihead,B,0,0,64,36,1002240,pd,DOPS-Serve-multihead/SB3_PPO_MultiModel/runs/ent0_env64/B/seed0,logs/216363_6.out
+216367_1,IAI_SLURM_HGX,multihead,B,1,0,64,36,1002240,pd,DOPS-Serve-multihead/SB3_PPO_MultiModel/runs/ent0_env64/B/seed1,logs/216367_1.out
+216367_4,IAI_SLURM_HGX,multihead,C,1,0,64,36,1002240,pd,DOPS-Serve-multihead/SB3_PPO_MultiModel/runs/ent0_env64/C/seed1,logs/216367_4.out
+216367_7,IAI_SLURM_HGX,multihead,A,0,0,64,36,1002240,pd,DOPS-Serve-multihead/SB3_PPO_MultiModel/runs/ent0_env64/A/seed0,logs/216367_7.out

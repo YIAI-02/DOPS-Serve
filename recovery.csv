@@ -1,0 +1,4 @@
+original_job,variant,seed,job,partition,cpus,dependency,log
+216363_1,C,0,220339,IAI_SLURM_5090,32,none,logs/220339.out
+216363_1,C,0,220340,IAI_SLURM_5090,64,afterok:220339,logs/220340.out
+216367_4,C,1,220341,IAI_SLURM_HGX,64,afternotok:216367_4,logs/220341.out

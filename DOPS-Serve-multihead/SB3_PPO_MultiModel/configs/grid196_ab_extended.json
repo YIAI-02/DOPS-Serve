@@ -1,0 +1,991 @@
+{
+  "train": [
+    {
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 64,
+      "batch": 1,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 64,
+      "batch": 4,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 64,
+      "batch": 4,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 64,
+      "batch": 4,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 64,
+      "batch": 4,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 64,
+      "batch": 4,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 64,
+      "batch": 4,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 64,
+      "batch": 4,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 64,
+      "batch": 8,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 64,
+      "batch": 8,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 64,
+      "batch": 8,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 64,
+      "batch": 8,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 64,
+      "batch": 8,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 64,
+      "batch": 8,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 64,
+      "batch": 8,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 64,
+      "batch": 16,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 64,
+      "batch": 16,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 64,
+      "batch": 16,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 64,
+      "batch": 16,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 64,
+      "batch": 16,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 64,
+      "batch": 16,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 64,
+      "batch": 16,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 256,
+      "batch": 1,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 256,
+      "batch": 1,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 256,
+      "batch": 1,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 256,
+      "batch": 1,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 256,
+      "batch": 1,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 256,
+      "batch": 1,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 256,
+      "batch": 1,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 256,
+      "batch": 4,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 256,
+      "batch": 4,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 256,
+      "batch": 4,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 256,
+      "batch": 4,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 256,
+      "batch": 4,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 256,
+      "batch": 4,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 256,
+      "batch": 4,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 256,
+      "batch": 8,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 256,
+      "batch": 8,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 256,
+      "batch": 8,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 256,
+      "batch": 8,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 256,
+      "batch": 8,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 256,
+      "batch": 8,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 256,
+      "batch": 8,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 256,
+      "batch": 16,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 256,
+      "batch": 16,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 256,
+      "batch": 16,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 256,
+      "batch": 16,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 256,
+      "batch": 16,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 256,
+      "batch": 16,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 256,
+      "batch": 16,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 512,
+      "batch": 1,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 512,
+      "batch": 1,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 512,
+      "batch": 1,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 512,
+      "batch": 1,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 512,
+      "batch": 1,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 512,
+      "batch": 1,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 512,
+      "batch": 1,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 512,
+      "batch": 4,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 512,
+      "batch": 4,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 512,
+      "batch": 4,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 512,
+      "batch": 4,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 512,
+      "batch": 4,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 512,
+      "batch": 4,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 512,
+      "batch": 4,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 512,
+      "batch": 8,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 512,
+      "batch": 8,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 512,
+      "batch": 8,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 512,
+      "batch": 8,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 512,
+      "batch": 8,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 512,
+      "batch": 8,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 512,
+      "batch": 8,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 512,
+      "batch": 16,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 512,
+      "batch": 16,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 512,
+      "batch": 16,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 512,
+      "batch": 16,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 512,
+      "batch": 16,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 512,
+      "batch": 16,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 512,
+      "batch": 16,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 1,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 1,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 1,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 1,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 1,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 1,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 1,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 4,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 4,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 4,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 4,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 4,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 4,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 4,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 8,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 8,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 8,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 8,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 8,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 8,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 8,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 16,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 16,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 16,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 16,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 16,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 16,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 1024,
+      "batch": 16,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 1,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 1,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 1,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 1,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 1,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 1,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 1,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 4,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 4,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 4,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 4,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 4,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 4,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 4,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 8,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 8,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 8,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 8,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 8,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 8,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 8,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 16,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 16,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 16,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 16,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 16,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 16,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 2048,
+      "batch": 16,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 1,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 1,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 1,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 1,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 1,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 1,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 1,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 4,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 4,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 4,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 4,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 4,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 4,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 4,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 8,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 8,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 8,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 8,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 8,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 8,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 8,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 4096,
+      "batch": 16,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 1,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 1,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 1,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 1,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 1,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 1,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 1,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 4,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 4,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 4,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 4,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 4,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 4,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 4,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 8,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 8,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 8,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 8,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 8,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 8,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 8,
+      "decode_len": 8192
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 16,
+      "decode_len": 64
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 16,
+      "decode_len": 256
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 16,
+      "decode_len": 512
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 16,
+      "decode_len": 1024
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 16,
+      "decode_len": 2048
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 16,
+      "decode_len": 4096
+    },
+    {
+      "prefill_len": 8192,
+      "batch": 16,
+      "decode_len": 8192
+    }
+  ],
+  "heldout": [],
+  "max_refresh_interval": 256,
+  "training_timesteps": {
+    "A": 829440,
+    "B": 829440
+  },
+  "periodic_evaluations": 10
+}

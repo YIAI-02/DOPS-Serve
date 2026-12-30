@@ -1,0 +1,7 @@
+{
+  "verified": true,
+  "actual_timesteps": 1002240,
+  "env_steps_per_s": 11.226613158521145,
+  "final_reward": -0.9795551144133321,
+  "smoke": false
+}
