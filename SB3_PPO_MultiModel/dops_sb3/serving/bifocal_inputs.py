@@ -161,8 +161,9 @@ def prepare(job):
                 npu_tp=hw.npu_tp, capacity=[hw.npu_bytes, hw.pim_bytes],
                 link=hw.bandwidth, launch=hw.launch, pim_read_us_B=1e6*f.cost.pim_read_time(1<<20, f.devices[1])/(1<<20),
                 devices=list(hw.npus)+[None]*(4-len(hw.npus))+list(hw.pims)+["COMM"], ids=ids)
-    if "npu_projection_cycles" in f.cost.fast_model:
-        meta["npu_projection_cycles"] = f.cost.fast_model["npu_projection_cycles"]
+    for key in ("npu_projection_cycles", "pim_prefill_softmax_cycles"):
+        if key in f.cost.fast_model:
+            meta[key] = f.cost.fast_model[key]
     if model in SCALE_MODELS:
         meta["qk_norm"] = False
     if model in QWEN3:

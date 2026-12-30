@@ -27,8 +27,9 @@ def dataset(directory, system, model):
     prefix = folder / f"s{system}_{model}"
     meta = json.loads(prefix.with_suffix(".json").read_text())
     config = json.loads((ROOT / hardware_file(directory,system,model)).read_text())
-    if meta.get("npu_projection_cycles") != config["fast_model"].get("npu_projection_cycles"):
-        raise ValueError("Regenerate Bifocal inputs for the current NPU projection calibration")
+    for key in ("npu_projection_cycles", "pim_prefill_softmax_cycles"):
+        if meta.get(key) != config["fast_model"].get(key):
+            raise ValueError(f"Regenerate Bifocal inputs for the current {key} calibration")
     scale = bool(meta.get("layers_per_stage"))
     if not scale and not meta.get("same_batch"):
         raise ValueError("Regenerate same-batch Bifocal inputs")

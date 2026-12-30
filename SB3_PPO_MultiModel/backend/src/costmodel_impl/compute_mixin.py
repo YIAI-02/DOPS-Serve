@@ -98,7 +98,12 @@ class CostModelComputeMixin:
         memory = self.pim_mem_time(rd, wr, dev) if dev.type == "pim" else self.mem_time(rd + wr, dev)
         lut = self.fast_model.get("decode_lut")
         vector = self.fast_model.get("decode_vector")
-        if lut and phase == "decode" and dev.type in lut and op in lut[dev.type]:
+        softmax = self.fast_model.get("pim_prefill_softmax_cycles")
+        if softmax and phase == "prefill" and dev.type == "pim" and op == "SOFTMAX":
+            # 与 RLPlacer 的 attention_ops 对齐。每个 FP16 分数做六次向量操作，多行时再做掩码。
+            vec = (wr // 2) * (6 + int(seq_len > 1))
+            compute = _interp(softmax["vec"], softmax["cycles"], vec) / (dev.freq_ghz * 1e9)
+        elif lut and phase == "decode" and dev.type in lut and op in lut[dev.type]:
             compute = _decode_lut_s(lut, node, dev, batch, seq_len)
         elif vector and phase == "decode" and dev.type in vector and op in ("LN", "SOFTMAX", "SWIGLU"):
             # 同一设备共用一组系数。Softmax 每个分片的每个 Q 头对应一行。

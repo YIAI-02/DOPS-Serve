@@ -14,7 +14,7 @@
   "system2_lut32_14b": {
     "Bifocal": {
       "h": 3,
-      "gamma": 0.25,
+      "gamma": 0.2,
       "rank_first_decode": true,
       "fixed_prefill": false,
       "eta": 0,
@@ -38,7 +38,7 @@
   "system2_scale_123b": {
     "Bifocal": {
       "h": 2,
-      "gamma": 0.25,
+      "gamma": 0.2,
       "rank_first_decode": false,
       "fixed_prefill": false,
       "eta": 0,

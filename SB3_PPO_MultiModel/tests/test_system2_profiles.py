@@ -107,6 +107,18 @@ def test_npu_projection_cycles(model,op,m,cycles):
     assert us == pytest.approx((cycles/1068+1)*(4//f.hw.npu_tp))
 
 
+@pytest.mark.parametrize("hardware,model,kv,us", [
+    ("system2_lut32","qwen3-4b",128,396.0133), ("system2_lut32","qwen3-14b",384,1457.7133),
+    ("system2_scale","123b",512,4605.2467), ("system2_scale","405b",512,6134.4233)])
+def test_atlas_prefill_softmax(hardware,model,kv,us):
+    from dops_sb3.serving.request_scheduler import Row
+    f = Forward(make_evaluator(model,environment=HARDWARE[hardware]))
+    # ATLAS 逐请求、单分片的计时，含一次启动。14B、123B 使用表内插值。
+    rows = [Row(str(i),kv-128,128,False) for i in range(4)]
+    profile = f.profile(rows,set())
+    assert profile("Softmax",1,512)[0] == pytest.approx(4*us,rel=0.01)
+
+
 def test_profile_workloads():
     from dops_sb3.execution import QWEN3, SCALE_MODELS
     from dops_sb3.serving.env import sampling_groups

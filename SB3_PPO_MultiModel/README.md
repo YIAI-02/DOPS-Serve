@@ -17,7 +17,9 @@
 
 两档 System 2 沿用 System 1 单设备算力与带宽。NPU 为 70 TFLOPS、204 GB/s，PIM 为 0.6144 TFLOPS、153.6 GB/s。对齐版每块 NPU 可用 44278 MiB，每个 PIM 核可用 8 GiB。矩阵算力利用率分别为 80%、50%，启动开销分别为 1、10 μs。默认矩阵带宽利用率为 90%。两档 System 2 的 Fast 仅对 NPU 纯 Decode 的 Q、K、V、O、W1、W2、W3 和 LM head 使用 `matmul_utilization.npu.decode_projection_bandwidth=0.8`，即 163.2 GB/s。Prefill、QK、SV 和 PIM 保持原值。两套系统都用 128 GB/s、1 µs 互连。Fast 使用算子查表和 Roofline 估计时间，输出为模拟结果。
 
-两档 System 2 的 NPU 带权投影还使用 `fast_model.npu_projection_cycles`。按 TP 逻辑分片的 K×N 区分矩阵方向。单行用 PyTorchSim 的向量归约周期，多行用小批起点和分段线性插值。405B 的 Q、W1/W3 和 W2 在 PyTorchSim 切换到普通矩阵模板时，以 `mm_from` 划分区间，新区间首个点之前取首点值。计入时间为启动一次加上算力下界、访存下界和拟合周期除以频率三者中的最大值。没有标定的形状使用原 Roofline，超过末点时周期项取末点，算力和带宽下界继续增长。QK、SV、向量算子及 PIM 沿用原路径。修改标定后需重新生成固定基线与 Bifocal 输入表。
+两档 System 2 的 NPU 带权投影还使用 `fast_model.npu_projection_cycles`。按 TP 逻辑分片的 K×N 区分矩阵方向。单行用 PyTorchSim 的向量归约周期，多行用小批起点和分段线性插值。405B 的 Q、W1/W3 和 W2 在 PyTorchSim 切换到普通矩阵模板时，以 `mm_from` 划分区间，新区间首个点之前取首点值。计入时间为启动一次加上算力下界、访存下界和拟合周期除以频率三者中的最大值。没有标定的形状使用原 Roofline，超过末点时周期项取末点，算力和带宽下界继续增长。QK、SV 和 PIM 矩阵保留原路径。修改标定后需重新生成受影响的固定基线与 Bifocal 输入表。
+
+两档 System 2 的 PIM Prefill Softmax 使用 `fast_model.pim_prefill_softmax_cycles`。按 RLPlacer 的每请求、每分片分数个数乘以每个分数的向量操作数（单行 6，多行带掩码 7），查 ATLAS mpw_8ch 的 15 个原始周期点，点间线性插值。周期除以 300 MHz，再计一次启动。纯 Decode 使用原表。同批 PD 的 Prefill 全在 NPU，计时不受影响。
 
 [Mistral Large 2 2407](https://docs.mistral.ai/models/model-cards/mistral-large-2-0-24-07) 采用 [123B 稠密结构](https://huggingface.co/second-state/Mistral-Large-Instruct-2407-GGUF/blob/main/config.json)，88 层按每段 22 层划分。405B 按 32、32、32、30 层划分，段内 NPU TP2、PIM TP4。每个 NPU 可见 128 GiB，每个 PIM 可见 64 GiB。容量仅在调度与内存管理中扩大，算子模拟器的时钟与带宽保持不变，不模拟额外访存层级。输入嵌入在首段预留容量，不计查表时间。先逐段校验容量上界，再按同编号分片的四段合计值统计占用。旧版对照中，每次 forward 按调度器选中的请求顺序均分成最多 4 个微批，层切分、TP 度数和策略动作保持固定。
 
@@ -127,7 +129,7 @@ python -m dops_sb3.serving.export_hetinfer "$out/ppo"
 
 1N4P 的预热 LRU 由训练端 `prime` 生成。Bifocal 在同一批中逐层、逐节点、逐 TP 分片选择设备，打分只读上批驻留状态。随后按训练端的算子顺序执行完整放置计划。在同一个算子内，先为实际选中的分片申请空间、回收冗余 KV 或驱逐 LRU 权重，再让各物理设备依次从 Host 端口取数，已就绪的设备可开始计算。分片去向不同的计划保留各自的 KV 副本。导出的 Bifocal CSV 记录打分选点的先后，设备时间由执行阶段结算。8N16P 每段先校验双侧驻留上界，按原生组批和四段独立时钟推进。切换版本后同时重建原生库和输入表。
 
-本轮按训练网格整条轨迹的几何平均时延为每个模型选一组参数。见 [system2_bifocal.json](configs/system2_bifocal.json)。Qwen3-4B 和 14B 均取 h=3、Decode 优先按 rank 排序，γ 分别为 0.10 和 0.25。123B 用 h=2、γ=0.25，Decode 比较就绪节点。405B 用 h=1、γ=0，不展开前瞻。四组都关闭固定 Prefill，λ、η、amort_alpha 为 0，plan_hint_max 为 1。
+本轮按训练网格整条轨迹的几何平均时延为每个模型选一组参数。见 [system2_bifocal.json](configs/system2_bifocal.json)。Qwen3-4B 和 14B 均取 h=3、Decode 优先按 rank 排序，γ 分别为 0.10 和 0.20。123B 用 h=2、γ=0.20，Decode 比较就绪节点。405B 用 h=1、γ=0，不展开前瞻。四组都关闭固定 Prefill，λ、η、amort_alpha 为 0，plan_hint_max 为 1。
 
 以下命令先生成两套系统的完整输入表，再用 System 2 的 14B 示例核对前两次 forward 的节点顺序、设备和计时。
 
