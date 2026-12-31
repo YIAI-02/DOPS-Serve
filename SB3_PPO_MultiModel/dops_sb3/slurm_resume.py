@@ -81,3 +81,5 @@ def restore_sampler(model, vec, state):
     torch.set_rng_state(state["torch"])
     np.random.set_state(state["numpy"])
     random.setstate(state["python"])
+    print(f"Restored PPO at {model.num_timesteps} steps, {model._n_updates} updates, "
+          f"{len(observations)} environment observations matched", flush=True)

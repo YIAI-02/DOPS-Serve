@@ -13,6 +13,7 @@ from dops_sb3.model_head_policy import ModelHeadPolicy
     (18, spaces.Discrete(2), 11337),
     (26, spaces.Discrete(2), 12361),
     (9, spaces.MultiBinary(9), 11550),
+    (11, spaces.MultiBinary(9), 11806),
     (18, spaces.MultiBinary(9), 12702),
 ])
 def test_mixed_model_routes_all_policy_entry_points(tmp_path, state_dim, action_space, parameters):

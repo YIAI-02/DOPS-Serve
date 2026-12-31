@@ -22,24 +22,37 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONHASHSEED
 export PYTHONDONTWRITEBYTECODE=1 MPLCONFIGDIR="$root/logs/mpl_$job"
 mkdir -p "$MPLCONFIGDIR"
 py="$HOME/workspace/DOPSRT_SB3_PPO/.boya-venv/bin/python"
-variant=${1:?C7 or C9}
+variant=${1:?serving state required}
 seed=${SEED:-0}
 sampling=${SAMPLING:-cost}
 hardware=${HARDWARE:-system2_lut32}
 case "$hardware" in
     system2_lut32) grid=fast_qwen3_288 ;;
-    system2_scale) grid=fast_scale_288 ;;
+    system2_scale)
+        grid=fast_scale_288
+        export DOPS_PP4_LIB="$root/logs/pp4_${job}.so"
+        gcc -std=c11 -O3 -ffp-contract=off -fPIC -shared dops_sb3/serving/pp4_kernel.c -o "$DOPS_PP4_LIB"
+        echo "$(date -Is) native PP4 library=$DOPS_PP4_LIB"
+        ;;
     *) echo "Unknown System 2 profile $hardware" >&2; exit 2 ;;
 esac
 n_envs=${N_ENVS:-128}
 args=(--variant "$variant" --hardware "$hardware" --seed "$seed" --sampling "$sampling" --n-envs "$n_envs" --hidden-size 64
       --ent-coef 0 --reward-baseline pd --model-heads --final-only)
-echo "$(date -Is) host=$(hostname) job=$job variant=$variant seed=$seed sampling=$sampling n_envs=$n_envs restart=${SLURM_RESTART_COUNT:-0}"
+smoke_args=()
+if [[ $variant == C7_plus2 || $variant == C9_plus2 ]]; then
+    grid=${grid%_288}_mixed
+    args+=(--mixed-refresh)
+    if [[ ${2:-} == --smoke ]]; then
+        smoke_args+=(--workloads "${3:?pass the dynamic smoke workload path}")
+    fi
+fi
+echo "$(date -Is) host=$(hostname) job=$job variant=$variant seed=$seed grid=$grid sampling=$sampling n_envs=$n_envs restart=${SLURM_RESTART_COUNT:-0}"
 bash slurm/boya_scontrol.sh --version
 if [[ ${2:-} == --smoke ]]; then
     out="$root/runs/smoke_${variant}_$job"
     "$py" -m pytest tests/test_serving.py tests/test_model_heads.py -q --tb=short
-    "$py" -u -m dops_sb3.train "${args[@]}" --smoke --out "$out"
+    "$py" -u -m dops_sb3.train "${args[@]}" --smoke "${smoke_args[@]}" --out "$out"
     "$py" -m dops_sb3.verify_run "$out" --workers 3
     "$py" -m dops_sb3.serving.export_hetinfer "$out"
     exit 0

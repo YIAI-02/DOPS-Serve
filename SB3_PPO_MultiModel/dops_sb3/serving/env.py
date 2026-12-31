@@ -1,4 +1,5 @@
 """一条到达轨迹为一个 episode；每次放置前由 RequestScheduler 选择真实候选行。"""
+import os
 from collections import Counter
 from math import gcd
 from statistics import mean
@@ -12,15 +13,24 @@ from .forward import Forward
 from .pipeline import Pipeline
 from .batch_queue import require_native
 from .memory_manager import CapacityError, MemoryManager
+from .native_kv import NativeMemoryManager, NeedsMigration
 from .request_scheduler import Request, RequestScheduler, Row
 
 
 C7_FIELDS = ("npu_busy", "pim_busy", "log1p_kv_mean",
              "log1p_prefill_len", "log1p_decode_len", "log1p_batch", "is_decode")
+C9_FIELDS = C7_FIELDS + ("npu_memory_fraction", "pim_memory_fraction")
+BATCH_FIELDS = ("log1p_scheduled_prefill_tokens", "log1p_scheduled_decode_requests")
 STATE_FIELDS = {
     "C7": C7_FIELDS,
-    "C9": C7_FIELDS + ("npu_memory_fraction", "pim_memory_fraction"),
+    "C9": C9_FIELDS,
+    "C7_plus2": C7_FIELDS + BATCH_FIELDS,
+    "C9_plus2": C9_FIELDS + BATCH_FIELDS,
 }
+MIXED_RULE = dict(prefill_delta=64, max_forwards=8)
+MIXED_METRICS = ("mixed_decisions", "mixed_forwards", "max_mixed_reuse", "mixed_cycles",
+                 "mixed_128_1_decisions", "mixed_enter", "mixed_exit", "mixed_prefill_change",
+                 "mixed_decode_change", "mixed_limit", "composition_retries")
 
 
 def requests(workload):
@@ -121,19 +131,20 @@ class ServingEnv(gym.Env):
     def __init__(self, evaluator=None, *, variant, workloads, environment, serving, normalizations,
                  reward_normalizations, model_heads=True, evaluators=None, record_token_times=False,
                  max_refresh_interval=None, checkpoint_episodes=False, resume_episode=None, decode_group=None,
-                 group_by="decode"):
+                 group_by="decode", mixed_refresh=False):
         if not model_heads or variant not in STATE_FIELDS or max_refresh_interval is not None:
-            raise ValueError("Serving requires C7/C9 with model heads and no max_refresh_interval")
+            raise ValueError("Serving requires a registered state with model heads and no max_refresh_interval")
         self.variant, self.environment, self.workloads = variant, environment, workloads
         self.serving, self.model_heads = serving, model_heads
         self.pp = serving.get("pipeline")
         if self.pp and not serving.get("warm", True):
-            raise ValueError("RLPlace PP requires C7/C9 and two-sided warmup")
+            raise ValueError("RLPlace PP requires two-sided warmup")
         self.record_token_times = record_token_times
         self.normalizations, self.reward_normalizations = normalizations, reward_normalizations
         self.checkpoint_episodes, self.resume_episode = checkpoint_episodes, resume_episode
         self.decode_group, self.next_episode = decode_group, 0
         self.group_by = group_by
+        self.mixed_refresh = mixed_refresh
         self.forwards, self.initial = {}, {}
         self.model_order = SCALE_MODELS if workloads[0]["model_variant"] in SCALE_MODELS else QWEN3
         for name in dict.fromkeys(w["model_variant"] for w in workloads):
@@ -162,10 +173,12 @@ class ServingEnv(gym.Env):
                                max((r.input_length for r in active), default=0),
                                max((r.output_length for r in active), default=0), len(active)]))
         state.append(int(bool(self.rows) and self._policy_decode()))
-        if self.variant == "C9":
+        if self.variant in ("C9", "C9_plus2"):
             # 无 PP 时沿用下述计算。PP4 按各段当前事件的物理状态累加分子和分母。
             # 上一个 forward 的 workspace 已经释放。两侧分别按单 rank 的容量计算。
             state.extend(used / capacity for used, capacity in zip(self.memory.used, self.memory.capacity))
+        if self.variant in ("C7_plus2", "C9_plus2"):
+            state.extend(np.log1p(self._batch_composition()))
         state.append(self.model_order.index(self.name))
         return np.asarray(state, dtype=np.float32)
 
@@ -196,21 +209,28 @@ class ServingEnv(gym.Env):
         self.inputs = {r.request_id:r.input_length for r in trace}
         self.outputs = {r.request_id:r.output_length for r in trace}
         self.prefill_decisions = self.decode_decisions = 0
+        self.mixed = Counter()
+        self.phase = self.previous_phase = None
+        self.trigger = "initial"
         template, self.warmup_us = self.initial[self.name]
         # 不能只 reset_state：设备/链路时钟、权重缓存和 KV 都必须回到未执行过的状态。
         opts = options or {}
         self.pd = opts.get("pd", False)
         if self.pp:
+            native = os.environ.get("DOPS_PP4_LIB") if self.environment == "configs/system2_scale.json" else None
             self.pipe = Pipeline(self.forward, template, trace, self.serving,
-                                 pd=self.pd,
+                                 pd=self.pd, native=native,
                                  plan=opts.get("plan"), record=opts.get("record", False))
             self.scheduler = self.pipe.q
             self.memory = self.pipe
             self.decision_log = []
-            self.trigger = "initial"
         else:
             self.scheduler = RequestScheduler(trace, **{k:v for k,v in self.serving.items() if k != "warm"})
-            self.memory = template.fork()
+            native = os.environ.get("DOPS_1N4P_KV_LIB")
+            if native and self.environment == "configs/system2_lut32.json":
+                self.memory = NativeMemoryManager.start(template, trace, self.forward.shape.layer_num, native)
+            else:
+                self.memory = template.fork()
             self.memory.peak = self.memory.used.copy()
         self.origin = self.now = self.scheduler.pending[0].arrival_ms*1000
         self.busy = [0., 0.]
@@ -233,6 +253,55 @@ class ServingEnv(gym.Env):
 
     def decoding(self):
         return {r.request_id for r in self.rows if r.history >= self.inputs[r.request_id]}
+
+    def _batch_composition(self):
+        # 按本次候选行统计。最后一块输入也会产出 token，不能按 output 判断 Decode。
+        decode = self.decoding()
+        return sum(r.tokens for r in self.rows if r.request_id not in decode), len(decode)
+
+    def _segment_advance(self, bits):
+        # _advance 成功后会选下一批。先保存候选，缩批重试成功后才记一次提交。
+        batch = self._batch_composition()
+        result = self._advance(bits)
+        if not result:
+            self.retry_from = self.retry_from or batch
+            return result
+        if self.retry_from is not None:
+            if self.retry_from != batch:
+                self.retries.append((self.retry_from, batch))
+                self.mixed["composition_retries"] += 1
+            self.retry_from = None
+        if self.first_submitted is None:
+            self.first_submitted = batch
+        p, d = batch
+        phase = "mixed" if p and d else "prefill" if p else "decode"
+        if phase != self.phase:
+            if (self.previous_phase, self.phase, phase) == ("decode", "mixed", "decode"):
+                self.mixed["mixed_cycles"] += 1
+            self.previous_phase, self.phase = self.phase, phase
+        if phase == "mixed":
+            self.segment_mixed += 1
+            self.mixed["mixed_forwards"] += 1
+            self.mixed["max_mixed_reuse"] = max(self.mixed["max_mixed_reuse"], self.segment_mixed)
+        return result
+
+    def _mixed_trigger(self):
+        if not self.mixed_refresh or not self.rows:
+            return None
+        p, d = self._batch_composition()
+        if self.phase != "mixed":
+            return "mixed_enter" if p and d else None
+        if not p or not d:
+            return "mixed_exit"
+        # 以本次取动作时的组成为参照，小幅变化可以累计。
+        p0, d0 = self.decision_batch
+        if d != d0:
+            return "mixed_decode_change"
+        if abs(p-p0) >= MIXED_RULE["prefill_delta"]:
+            return "mixed_prefill_change"
+        if self.segment_mixed >= MIXED_RULE["max_forwards"]:
+            return "mixed_limit"
+        return None
 
     def _decode_only(self):
         return all(r.history >= self.inputs[r.request_id] for r in self.rows)
@@ -261,6 +330,10 @@ class ServingEnv(gym.Env):
         try:
             action = None if self.pd and self.forward.hw.stages == 1 else bits
             tl = self.forward.execute(self.rows, action, attempt, self.start, self.decoding())
+        except NeedsMigration:
+            # 只转换上一次已提交的状态。迁移、缩批和重试统一由原版执行，失败尝试不计费。
+            self.memory = self.memory.as_python()
+            return self._advance(bits)
         except CapacityError:
             if len(self.rows) == 1:
                 raise
@@ -309,12 +382,16 @@ class ServingEnv(gym.Env):
             if pure and any(r.history-anchors.get(r.request_id,r.history) >= interval for r in fresh):
                 self.trigger = "interval"
                 break
-            if not self._advance(bits):
+            if not self._segment_advance(bits):
                 continue
             if pure:
                 for row in fresh:
                     base = anchors.setdefault(row.request_id, row.history)
                     progress = max(progress, row.history-base+1)
+            reason = self._mixed_trigger()
+            if reason:
+                self.trigger = reason
+                break
         duration = self.now-start
         hw = self.forward.hw
         self.busy = [(t-before[s])/(duration*hw.stages*len(hw.devices(s))) if duration else 0.
@@ -325,6 +402,17 @@ class ServingEnv(gym.Env):
 
     def step(self, action):
         bits = [int(x) for x in action]
+        self.decision_batch = self._batch_composition()
+        self.first_submitted = self.retry_from = None
+        self.retries = []
+        self.segment_mixed = 0
+        self.decision_reason = self.trigger
+        if self.trigger.startswith("mixed_"):
+            self.mixed[self.trigger] += 1
+        if all(self.decision_batch):
+            self.mixed["mixed_decisions"] += 1
+            if self.decision_batch == (128, 1):
+                self.mixed["mixed_128_1_decisions"] += 1
         if self.checkpoint_episodes:
             self.episode_actions.append(bits)
         start = self.now
@@ -339,12 +427,13 @@ class ServingEnv(gym.Env):
         else:
             self.prefill_decisions += 1
 
+        # 关闭混批刷新时保留原规则。
         # 混合批次仍含 Prefill，整批沿用该段动作。切换阶段时先把新候选交给 PPO。
         forwards = 0
         busy_us = [0., 0.]
         hw = self.forward.hw
         while True:
-            tl = self._advance(bits)
+            tl = self._segment_advance(bits)
             if not tl:
                 # 缩批后取回本段的动作重试，不重复采样，也不消耗 Decode 间隔。
                 continue
@@ -352,7 +441,14 @@ class ServingEnv(gym.Env):
             for side, ranks in enumerate((hw.npus, hw.pims)):
                 busy_us[side] += sum(tl.busy[d] for d in ranks) / len(ranks)
             forwards += 1
-            if not self.rows or (decode and forwards == interval) or self._decode_only() != decode:
+            if not self.rows:
+                break
+            reason = self._mixed_trigger()
+            if reason or self._decode_only() != decode:
+                self.trigger = reason or "phase"
+                break
+            if decode and forwards == interval:
+                self.trigger = "interval"
                 break
 
         # 时间仍用整条轨迹 PD 做归一化。其余负载字段与 Het-Infer 的候选行语义一致。
@@ -364,10 +460,15 @@ class ServingEnv(gym.Env):
         duration = self.now-start
         reward = -duration*1e-6 / self.reward_normalization_s
         done = not self.scheduler.pending
-        info = {}
+        info = dict(trigger=self.decision_reason, scheduled_prefill_tokens=self.decision_batch[0],
+                    scheduled_decode_requests=self.decision_batch[1], submitted_batch=self.first_submitted,
+                    batch_retries=self.retries)
         if self.pp:
             info["segment"] = self.decision_log[-1]
         if done:
+            info.update({key:self.mixed[key] for key in MIXED_METRICS})
+            if self.decode_group is not None:
+                info.update(env_rank=self.decode_group[1], local_episode=self.next_episode-1)
             info.update(workload=workload_key(self.workload), model_variant=self.name,
                         batch=self.workload["batch"], prefill_len=self.workload["prefill_len"],
                         decode_len=self.workload["decode_len"], latency_s=self.elapsed_s,

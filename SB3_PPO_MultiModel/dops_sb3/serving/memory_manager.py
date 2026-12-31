@@ -11,6 +11,8 @@ class CapacityError(RuntimeError):
 
 class MemoryManager:
     """Track per-rank usage on each side. TP shards within a group have equal size."""
+    kv_layers = 1
+
     def __init__(self, hw):
         self.hw = hw
         self.weights = WeightCache()
@@ -38,7 +40,7 @@ class MemoryManager:
             usage = dict(used=self.used[side], peak=self.peak[side], capacity=self.capacity[side],
                          weight=sum(self.weights.entries[side].values()), activation=self.workspace[side],
                          kv=len(blocks)*self.kv.block_size[side],
-                         kv_rows=sum(mask.bit_count() for mask in blocks.values()))
+                         kv_rows=self.kv_layers*sum(mask.bit_count() for mask in blocks.values()))
             for d in self.hw.devices(side):
                 result[d] = usage.copy()
         return result

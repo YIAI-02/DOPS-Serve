@@ -290,3 +290,30 @@ def test_dynamic_slot_limit_and_unreleased_requests():
         q.submit(part,lambda rows,now,dec:SimpleNamespace(rows=rows,end=now+4))
         assert len(q.running)<=16
     assert len(q.results)==20 and not q.logical_blocks
+
+
+def test_pp4_mixed_refresh_keeps_flights_and_time():
+    w = work(8,512,24)
+    env = create(w, options(), variant="C9_plus2", denominator=3.)
+    env.mixed_refresh = True
+    obs = env.reset(options={"record":True})[0]
+    reward = 0.
+    while env.rows:
+        p,d = env._batch_composition()
+        np.testing.assert_allclose(obs[-3:-1], np.log1p([p,d]))
+        obs,r,_,_,info = env.step([0]*9)
+        reward += r
+        assert info["submitted_batch"] == (p,d)
+        seg = info["segment"]
+        events = env.pipe.history[seg["first"]:seg["first"]+seg["submitted"]]
+        assert events and all((e["phase"]=="mixed") == bool(p and d) for e in events)
+        if p and d:
+            assert len(events) <= 8
+    assert info["mixed_decisions"] > 0 and info["mixed_enter"] > 0
+    assert any(s["inflight"] for s in env.decision_log if s["trigger"]=="mixed_enter")
+    assert not env.scheduler.flights and reward == pytest.approx(-env.elapsed_s/3)
+    old = create(w, options())
+    old.reset()
+    while old.rows:
+        old.step([0]*9)
+    assert old.elapsed_s == env.elapsed_s and old.scheduler.issued == env.scheduler.issued

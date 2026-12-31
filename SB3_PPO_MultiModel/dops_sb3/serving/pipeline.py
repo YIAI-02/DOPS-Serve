@@ -6,6 +6,7 @@ from heapq import heappush, heappop
 from .device_timeline import Timeline
 from .memory_manager import MemoryManager, CapacityError
 from .batch_queue import BatchQueue
+from .native_pipeline import NativePipeline
 
 
 @dataclass
@@ -64,7 +65,7 @@ def partition(template):
 
 class Pipeline:
     """In-order, independent stages. Only completed requests are visible to policy history."""
-    def __init__(self, forward, template, trace, serving, *, pd=False, plan=None, record=False):
+    def __init__(self, forward, template, trace, serving, *, pd=False, plan=None, record=False, native=None):
         self.forward, self.hw = forward, forward.hw
         self.q = BatchQueue(trace,serving,pd=pd,plan=plan)
         self.pd = pd
@@ -72,6 +73,8 @@ class Pipeline:
         # 私有预排只供同段后继使用。各段按 FIFO 执行，后继不可能先读到尚未写完的 KV。
         # 对外按段开始、结束和 DMA 事件投影物理占用，绝不直接返回预排后的 used。
         self._projected = partition(template)
+        self.native = (NativePipeline.create(native, forward, serving, self._projected)
+                       if native and not pd else None)
         self.capacity = [self.hw.npu_bytes*self.hw.stages, self.hw.pim_bytes*self.hw.stages]
         self.peak = [m.used.copy() for m in self._projected]
         self.physical = [m.used.copy() for m in self._projected]
@@ -164,6 +167,8 @@ class Pipeline:
                     f._execute(part,bits,mem,tl.fence,dec,tl,profile,stage_only=True)
                 if j+1 < self.hw.stages:
                     tl.handoff(sum(buf),tl.end)
+        elif self.native is not None:
+            self.native.execute(rows, bits, decode, tl, lanes[0][-1])
         else:
             f._execute(rows,bits,self._projected[0],tl.fence,decode,tl,lanes[0][-1],stages=self._projected)
         tl.leave_stage()

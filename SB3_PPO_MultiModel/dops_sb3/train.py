@@ -25,13 +25,13 @@ from .execution import (DECODE_LENGTH, EPISODE_STEPS, MODEL_VARIANTS, OPERATORS,
                         HARDWARE, QWEN3, SCALE_MODELS, environment_path, ensure_new_output, full_replay, make_evaluator, model_shapes, segment_count, workload_key)
 from .model_head_policy import ModelHeadPolicy
 from .serving.batch_queue import require_native
-from .serving.env import (STATE_FIELDS, ServingEnv, check_pipeline_baselines, decode_interval,
+from .serving.env import (MIXED_METRICS, MIXED_RULE, STATE_FIELDS, ServingEnv, check_pipeline_baselines, decode_interval,
                           prepare_workloads, sampling_groups, serving_baselines)
 
 
-def placement_env(*args, serving=None, **kwargs):
+def placement_env(*args, serving=None, mixed_refresh=False, **kwargs):
     if serving is not None:
-        return ServingEnv(*args, serving=serving, **kwargs)
+        return ServingEnv(*args, serving=serving, mixed_refresh=mixed_refresh, **kwargs)
     return PlacementEnv(*args, **kwargs)
 
 
@@ -54,18 +54,28 @@ def evaluate_policy(model, env, workload=None):
     obs, _ = env.reset(options={"workload": workload} if workload is not None else None)
     rewards, actions = [], []
     operator_rewards = []
+    log_batches = isinstance(env.unwrapped, ServingEnv) and (env.unwrapped.mixed_refresh or
+        env.unwrapped.variant.endswith("_plus2") or "requests" in env.unwrapped.workload)
+    scheduled, retries = [], []
     terminated = False
     while not terminated:
         action, _ = model.predict(obs, deterministic=True)
         obs, reward, terminated, _, info = env.step(action)
         actions.extend(np.asarray(action).reshape(-1).astype(int).tolist())
         rewards.append(reward)
+        if log_batches:
+            if info["batch_retries"]:
+                retries.extend([len(scheduled), list(old), list(new)] for old, new in info["batch_retries"])
+            scheduled.append([info["scheduled_prefill_tokens"], info["scheduled_decode_requests"]])
         if env.unwrapped.max_refresh_interval is not None and "operator_rewards" in info:
             operator_rewards.append(info["operator_rewards"])
     result = {"reward": float(sum(rewards)), "latency_s": info["latency_s"],
               "speedup": info["speedup"], "actions": actions}
     if isinstance(env.unwrapped, ServingEnv):
         result.update(prefill_decisions=info["prefill_decisions"], decode_decisions=info["decode_decisions"])
+        if log_batches:
+            result.update({k:info[k] for k in MIXED_METRICS})
+            result.update(scheduled_batches=scheduled, batch_retries=retries)
     if operator_rewards:
         result["operator_rewards"] = operator_rewards
     if env.unwrapped.record_token_times:
@@ -74,11 +84,11 @@ def evaluate_policy(model, env, workload=None):
 
 
 def _init_evaluation(policy_path, variant, workloads, normalizations, refresh_cap, reward_normalizations,
-                     record_token_times, model_heads, policy_class, environment, serving):
+                     record_token_times, model_heads, policy_class, environment, serving, mixed_refresh):
     global _eval_policy, _eval_env
     torch.set_num_threads(1)
     _eval_policy = policy_class.load(policy_path, device="cpu")
-    _eval_env = placement_env(serving=serving, variant=variant, workloads=workloads, normalizations=normalizations,
+    _eval_env = placement_env(serving=serving, mixed_refresh=mixed_refresh, variant=variant, workloads=workloads, normalizations=normalizations,
                              max_refresh_interval=refresh_cap, reward_normalizations=reward_normalizations,
                              record_token_times=record_token_times, model_heads=model_heads, environment=environment)
 
@@ -97,7 +107,7 @@ def evaluate_workloads(model, env, workloads, workers=1):
                 min(workers, len(workloads)), initializer=_init_evaluation,
                 initargs=(policy_path, base.variant, workloads, base.normalizations, base.max_refresh_interval,
                           base.reward_normalizations, base.record_token_times, base.model_heads, type(model.policy), base.environment,
-                          getattr(base, "serving", None)),
+                          getattr(base, "serving", None), getattr(base, "mixed_refresh", False)),
             ) as pool:
                 ordered = sorted(workloads, key=lambda w: w.get("decode_len", DECODE_LENGTH), reverse=True)
                 completed = dict(pool.imap_unordered(_evaluate_one, ordered))
@@ -190,7 +200,9 @@ class WorkloadEvalCallback(BaseCallback):
         self.logger.record("eval/mean_reward", result["reward"])
         self.logger.record("eval/normalized_latency", result["normalized_latency"])
         for key, values in result["workloads"].items():
-            self.logger.record(f"eval/{key}/latency_s", values["latency_s"])
+            # 终端会截断长轨迹名，导致不同速度的键冲突。CSV 和 TensorBoard 保留完整名称。
+            self.logger.record(f"eval/{key}/latency_s", values["latency_s"],
+                               exclude="stdout" if "trace_id" in values else None)
         if result["reward"] > self.best_reward:
             self.best_reward = result["reward"]
             self.model.save(self.out / "best/best_model")
@@ -229,6 +241,7 @@ def train(args):
     reward_assignment = (getattr(args, "reward_assignment", "operator")
                          if args.variant in ("A", "B") else "segment")
     sampling = getattr(args, "sampling", "random")
+    mixed_refresh = getattr(args, "mixed_refresh", False)
     timed_job = getattr(args, "slurm_resume", False)
     pointer = out / "resume_next"
     resume_dir = out / pointer.read_text() if timed_job and pointer.exists() else None
@@ -263,8 +276,8 @@ def train(args):
     serving = workload_config.get("serving") if workload_config else None
     if workload_config and workload_config["train"][0].get("model_variant") in SCALE_MODELS:
         require_native(serving)
-        if args.variant not in ("C7","C9") or reward_baseline != "pd":
-            raise ValueError("RLPlace scale training requires C7/C9 with same-batch PD")
+        if args.variant not in STATE_FIELDS or reward_baseline != "pd":
+            raise ValueError("RLPlace scale training requires a registered state with same-batch PD")
     if sampling != "random" and (serving is None or args.n_envs < 2):
         raise ValueError("Grouped sampling requires parallel serving environments")
     if serving is not None:
@@ -277,11 +290,17 @@ def train(args):
                 or previous_experiment.get("decode_interval") != ServingEnv.interval_rule):
             raise ValueError("Cannot change sampling or Decode interval when resuming")
         if args.variant not in STATE_FIELDS or not model_heads:
-            raise ValueError("Use --variant C7 or C9 --model-heads --reward-baseline pd with serving workloads")
+            raise ValueError("Use a serving state with --model-heads --reward-baseline pd")
+        if previous_path is not None and (
+                previous_experiment.get("mixed_refresh", False) != mixed_refresh or
+                (mixed_refresh and previous_experiment.get("mixed_rule") != MIXED_RULE)):
+            raise ValueError("Cannot change mixed refresh when resuming")
+    elif mixed_refresh:
+        raise ValueError("--mixed-refresh requires serving workloads")
     if previous_path is not None and serving is not None and previous_experiment.get("decision_unit") != ServingEnv.decision_unit:
         raise ValueError("Cannot resume per-forward training with segment decisions")
     if serving is None and args.variant in STATE_FIELDS:
-        raise ValueError("C7/C9 require serving workloads")
+        raise ValueError("Serving state variants require serving workloads")
     if previous_path is not None and serving is not None and previous_experiment.get("state_fields") != list(STATE_FIELDS[args.variant]):
         raise ValueError("Cannot resume a model using a different observation layout")
     if previous_path is not None and previous_experiment.get("serving") != serving:
@@ -402,6 +421,7 @@ def train(args):
         experiment.update(episode_unit="arrival trace", serving=serving, requested_timesteps=config["total_timesteps"],
                           evaluation_interval_steps=config["eval_freq"], decision_unit=ServingEnv.decision_unit,
                           state_fields=STATE_FIELDS[args.variant], sampling=sampling,
+                          mixed_refresh=mixed_refresh, mixed_rule=MIXED_RULE if mixed_refresh else None,
                           decode_interval=ServingEnv.interval_rule)
     elif known_decode:
         choices_per_segment = 1 if args.variant in SEGMENT_VARIANTS else len(OPERATORS)
@@ -448,11 +468,13 @@ def train(args):
         if serving is not None:
             normalization = reward_normalization
         eval_base = placement_env(evaluator, serving=serving, variant=args.variant, environment=environment,
+                                  mixed_refresh=mixed_refresh,
                                   workloads=all_workloads, normalizations=normalization,
                                  max_refresh_interval=refresh_cap, evaluators=evaluators,
                                  reward_normalizations=reward_normalization, record_token_times=True,
                                  model_heads=model_heads)
         make_train_env = partial(placement_env, serving=serving, variant=args.variant, environment=environment,
+                                 mixed_refresh=mixed_refresh,
                                  workloads=train_workloads,
                                  normalizations=normalization, max_refresh_interval=refresh_cap,
                                  checkpoint_episodes=timed_job, reward_normalizations=reward_normalization,
@@ -478,6 +500,7 @@ def train(args):
         info_keys += ("model_variant",)
     if serving is not None:
         info_keys += ("weight_load_B", "forwards", "admission_deferrals", "prefill_decisions", "decode_decisions")
+        info_keys += MIXED_METRICS
     if state is not None and "monitor_bytes" in state:
         with (out / "train.monitor.csv").open("r+b") as monitor:
             monitor.truncate(state["monitor_bytes"])
@@ -485,6 +508,9 @@ def train(args):
         (out / "eval/workloads.json").write_bytes(state["history"])
     eval_env = Monitor(eval_base, str(out / "eval.monitor.csv"), info_keywords=info_keys,
                        override_existing=state is None and not continuing)
+    # 评估按指定轨迹 reset，没有采样环境编号。
+    if sampling != "random":
+        info_keys += ("env_rank", "local_episode")
     monitor_path = str(out / "train.monitor.csv")
     if n_envs == 1 and not timed_job:
         train_env = Monitor(make_train_env(evaluator=evaluator), monitor_path, info_keywords=info_keys)
@@ -602,6 +628,12 @@ def train(args):
         summary["reward_normalization_by_workload_s"] = reward_normalization
         summary["complete_episodes"] = len(rows)
         summary["unfinished_steps"] = model.num_timesteps - sum(int(row["l"]) for row in rows)
+        if serving is not None:
+            dynamic = {workload_key(w) for w in train_workloads if "requests" in w}
+            summary["dynamic_completed_steps"] = sum(int(r["l"]) for r in rows if r["workload"] in dynamic)
+            summary["mixed_decisions"] = sum(int(r["mixed_decisions"]) for r in rows)
+            summary["mixed_forwards"] = sum(int(r["mixed_forwards"]) for r in rows)
+            summary["max_mixed_reuse"] = max((int(r["max_mixed_reuse"]) for r in rows), default=0)
         summary["complete_requests"] = sum(int(row["batch"]) for row in rows)
         summary["workload_counts"] = {workload_key(w): sum(row["workload"] == workload_key(w) for row in rows)
                                       for w in train_workloads}
@@ -629,6 +661,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True, help="New output directory")
     parser.add_argument("--variant", choices=("A", "B", *SEGMENT_VARIANTS, *STATE_FIELDS), default="A")
+    parser.add_argument("--mixed-refresh", action="store_true",
+                        help="Refresh on mixed phase/composition changes and after eight mixed forwards")
     parser.add_argument("--hidden-size", type=int, help="Width of both hidden layers in each actor and critic")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--sampling", choices=("random", "decode", "cost"), default="random",
@@ -659,7 +693,7 @@ def main():
                               help="Recover completed PPO updates in a new directory; reinitialize sampling")
     args = parser.parse_args()
     if args.workloads is None and args.variant not in STATE_FIELDS:
-        parser.error("Choose --variant C7 or C9 for Fast serving, or provide explicit --workloads")
+        parser.error("Choose a Fast serving state or provide explicit --workloads")
     train(args)
 
 

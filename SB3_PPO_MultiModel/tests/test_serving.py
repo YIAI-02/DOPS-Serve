@@ -202,6 +202,8 @@ def test_retry_rolls_back_failed_forward():
     env.reset()
     _, reward, done, _, info = env.step(NPU)
     assert done and info["admission_deferrals"] == 1 and info["forwards"] == 2
+    assert info["batch_retries"] == [((256,0), (128,0))]
+    assert info["submitted_batch"] == (128,0) and info["composition_retries"] == 1
     assert (info["prefill_decisions"], info["decode_decisions"]) == (1, 0)
     assert reward == pytest.approx(-env.elapsed_s)
     assert 0 < env.memory.peak[0] <= tiny.npu_bytes
@@ -459,7 +461,7 @@ def test_pressure_reloads_real_weights(ev):
     assert env.memory.peak[1] <= f.hw.pim_bytes
 
 
-@pytest.mark.parametrize("variant,width", [("C7", 7), ("C9", 9)])
+@pytest.mark.parametrize("variant,width", [("C7", 7), ("C9", 9), ("C7_plus2", 9), ("C9_plus2", 11)])
 @pytest.mark.parametrize("scale", [False, True])
 def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width, scale):
     from dops_sb3.execution import SCALE_MODELS
@@ -477,7 +479,10 @@ def test_hetinfer_observation_and_heads(ev, tmp_path, variant, width, scale):
     bits = [0,1,0,0,1,0,0,1,0]
     after, reward, *_ = env.step(bits)
     np.testing.assert_allclose(after[:7], [*env.busy, *np.log1p([32,32,2,4]), 1])
-    if variant == "C9":
+    if variant.endswith("_plus2"):
+        np.testing.assert_allclose(obs[-3:-1], np.log1p([128,0]))
+        np.testing.assert_allclose(after[-3:-1], np.log1p([0,4]))
+    if variant in ("C9", "C9_plus2"):
         np.testing.assert_allclose(after[7:9], np.divide(env.memory.used, env.memory.capacity))
         assert np.all(after[7:9] >= obs[7:9]) and np.any(after[7:9] > obs[7:9])
     env.reward_normalizations[workload_key(w)] = 2.
@@ -566,3 +571,124 @@ def test_archived_simulator_timing():
             assert profile(op, side, 4)[0] == pytest.approx(4*profile(op, side, 4, (1,128,True))[0])
         for op, extra in (("Q","Q_norm_rope"), ("K","K_norm_rope"), ("O","Reduce"), ("W2","Reduce")):
             assert per_node(op, side, 4)[0] == pytest.approx(profile(op, side, 4)[0] + f.measured_us(extra, side, 4))
+
+
+@pytest.mark.parametrize("grid", ["qwen3", "scale"])
+def test_mixed_grid_and_source_separation(grid):
+    fixed = json.loads((ROOT / f"configs/fast_{grid}_288.json").read_text())
+    spec = json.loads((ROOT / f"configs/fast_{grid}_mixed.json").read_text())
+    assert spec["train"][:288] == fixed["train"] and spec["serving"] == fixed["serving"]
+    prepare_workloads(spec)
+    models = {w["model_variant"] for w in fixed["train"]}
+    assert len(models) == 2
+    for name in models:
+        seen, ids = set(), {}
+        for part, count, synthetic in (("train", 256, 64), ("heldout", 20, 8)):
+            tasks = [w for w in spec[part] if w["model_variant"] == name]
+            assert len(tasks) == count
+            ids[part] = set()
+            for w in tasks:
+                if "trace_id" not in w:
+                    continue
+                rows = w["requests"]
+                key = tuple((r["arrival_ms"],r["input_length"],r["output_length"]) for r in rows)
+                assert key not in seen and key == tuple(sorted(key, key=lambda x:x[0]))
+                seen.add(key)
+                fields = w["trace_id"].split("_")
+                if fields[1] in ("azure", "burstgpt"):
+                    assert len(rows) == (64 if part == "train" else 128)
+                    ids[part].update((fields[1], r["request_id"]) for r in rows)
+                else:
+                    synthetic -= 1
+            assert not synthetic
+        assert len(ids["train"]) == 1024 and len(ids["heldout"]) == 512
+        assert not ids["train"].intersection(ids["heldout"])
+    indices = [decode_group_indices(spec["train"], 0, step, 128, "cost") for step in range(4)]
+    assert sorted(np.concatenate(indices)) == list(range(512))
+
+
+def test_mixed_limit_tail_and_resume(ev):
+    w = dict(model_variant=QWEN3[0], trace_id="tail", requests=[
+        dict(request_id="a", arrival_ms=0, input_length=32, output_length=22),
+        dict(request_id="b", arrival_ms=0, input_length=1281, output_length=1)])
+    prepare_workloads(dict(serving={},train=[w],heldout=[]))
+    opts = dict(variant="C7_plus2", environment=None, workloads=[w], serving={}, evaluators={QWEN3[0]:ev},
+                normalizations={}, reward_normalizations={workload_key(w):2.}, checkpoint_episodes=True)
+    env = ServingEnv(**opts, mixed_refresh=True)
+    env.reset()
+    obs, reward, *_ = env.step(NPU)
+    np.testing.assert_allclose(obs[-3:-1], np.log1p([128,1]))
+    assert env.counts["forwards"] == 1
+    obs, r, _, _, info = env.step(NPU)
+    assert env.counts["forwards"] == 9 and info["trigger"] == "mixed_enter"
+    reward += r
+    copy = ServingEnv(**opts, mixed_refresh=True, resume_episode=env.sampling_state())
+    np.testing.assert_array_equal(copy.reset()[0], obs)
+    reasons = []
+    while env.rows:
+        obs, r, done, _, info = env.step(NPU)
+        other = copy.step(NPU)
+        np.testing.assert_array_equal(other[0], obs)
+        assert other[1] == r and other[-1] == info
+        reward += r
+        reasons.append(info["trigger"])
+    assert reasons[:3] == ["mixed_limit", "mixed_prefill_change", "mixed_exit"]
+    assert (info["mixed_forwards"], info["mixed_decisions"], info["max_mixed_reuse"]) == (10,3,8)
+    old = ServingEnv(**opts)
+    old.reset()
+    while old.rows:
+        old.step(NPU)
+    assert old.elapsed_s == env.elapsed_s and reward == pytest.approx(-env.elapsed_s/2)
+    assert old.mixed["mixed_decisions"] == 0 and old.mixed["max_mixed_reuse"] == 10
+
+
+def test_mixed_anchor_and_submitted_composition(ev):
+    env = make_env(ev, dict(model_variant=QWEN3[0], batch=3, prefill_len=128, decode_len=32))
+    env.reset()
+    env.mixed_refresh = True
+    env.phase, env.decision_batch, env.segment_mixed = "mixed", (128,1), 1
+    for size, trigger in [(96,None), (65,None), (64,"mixed_prefill_change"), (1,"mixed_prefill_change")]:
+        env.rows = [Row("0",128,1,True), Row("1",128-size,size,True)]
+        assert env._batch_composition() == (size,1)
+        assert env._mixed_trigger() == trigger
+    env.rows = [Row("0",128,1,True), Row("1",0,128,True), Row("2",128,1,True)]
+    assert env._mixed_trigger() == "mixed_decode_change"
+
+
+def test_interleaved_sampling_verification():
+    from dops_sb3.verify_run import check_sampling
+    grid = [dict(model_variant=QWEN3[0], batch=b, prefill_len=32, decode_len=8) for b in (1,2,3,4)]
+    rows = []
+    for rank, ep in [(1,0), (1,1), (0,0), (1,2), (0,1)]:
+        i = decode_group_indices(grid, 1, ep, 2, "cost")[rank]
+        rows.append(dict(env_rank=rank, local_episode=ep, workload=workload_key(grid[i])))
+    exp = dict(seed=1, sampling="cost")
+    check_sampling(rows, grid, exp, 2, False)
+    rows[-1]["workload"] = "wrong"
+    with pytest.raises(AssertionError):
+        check_sampling(rows, grid, exp, 2, False)
+
+@pytest.mark.parametrize("grid", ["qwen3", "scale"])
+def test_mixed_eval_logging(grid, tmp_path, monkeypatch):
+    import csv
+    from types import SimpleNamespace
+    from stable_baselines3.common.logger import configure
+    from dops_sb3 import train
+
+    spec = json.loads((ROOT / f"configs/fast_{grid}_mixed.json").read_text())
+    prepare_workloads(spec)
+    rows = spec["train"]
+    results = {workload_key(w): dict(w, latency_s=1., reward=-1.) for w in rows}
+    monkeypatch.setattr(train, "evaluate_workloads", lambda *args: dict(
+        reward=-1., normalized_latency=1., workloads=results))
+    logger = configure(str(tmp_path), ["stdout", "csv"])
+    cb = train.WorkloadEvalCallback(None, rows, tmp_path)
+    cb.model = SimpleNamespace(logger=logger, _n_updates=0, save=lambda path: None)
+    cb.parent = SimpleNamespace(complete_episodes=0)
+    cb.num_timesteps = 66816
+    assert cb._on_step()
+    logger.close()
+    with (tmp_path / "progress.csv").open() as f:
+        logged = next(csv.DictReader(f))
+    assert len(results) == 512
+    assert all(float(logged[f"eval/{key}/latency_s"]) == 1. for key in results)

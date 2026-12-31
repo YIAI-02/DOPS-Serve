@@ -11,9 +11,26 @@ from stable_baselines3 import PPO
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from .env import PlacementEnv
-from .serving.env import STATE_FIELDS, ServingEnv, decode_group_indices, check_pipeline_baselines
+from .serving.env import MIXED_RULE, STATE_FIELDS, ServingEnv, decode_group_indices, check_pipeline_baselines
 from .execution import ROOT, model_shapes, workload_key
 from .train import evaluate_policy, evaluate_workloads, placement_env, write_json
+
+
+def check_sampling(monitor, grid, experiment, n, smoke):
+    # 异长轨迹会交错完成，最后一轮也可能只有部分环境完成。
+    expected = {}
+    next_episode = Counter()
+    for i, row in enumerate(monitor):
+        rank = int(row.get("env_rank", i % n))
+        episode = int(row.get("local_episode", i // n))
+        assert 0 <= rank < n and episode == next_episode[rank]
+        next_episode[rank] += 1
+        if episode not in expected:
+            ids = decode_group_indices(grid, experiment["seed"], episode, n, experiment["sampling"])
+            if not smoke:
+                assert len(set(ids)) == n
+            expected[episode] = [workload_key(grid[j]) for j in ids]
+        assert row["workload"] == expected[episode][rank]
 
 
 def verify_run(out, workers=1):
@@ -25,6 +42,8 @@ def verify_run(out, workers=1):
         assert experiment["decode_interval"] == ServingEnv.interval_rule
         assert experiment["timeline_baseline"] == "pd"
         assert experiment["state_fields"] == list(STATE_FIELDS[experiment["variant"]])
+        if experiment.get("mixed_refresh"):
+            assert experiment["mixed_rule"] == MIXED_RULE
     environment = experiment["environment"]
     if json.loads((ROOT / environment).read_text()) != json.loads((out / "environment_config.json").read_text()):
         raise ValueError("Saved environment differs from the current hardware or timing configuration")
@@ -56,6 +75,7 @@ def verify_run(out, workers=1):
             for key, rates in saved.items():
                 assert summary["reward_normalization_by_workload_s"][key] == rates["prefill_npu_decode_pim"]["latency_s"]
         env = placement_env(environment=environment, variant=summary["variant"], serving=workloads.get("serving"),
+                           mixed_refresh=experiment.get("mixed_refresh", False),
                            workloads=workloads["train"] + workloads["heldout"],
                            normalizations=summary["normalization_by_workload_s"],
                            reward_normalizations=summary.get("reward_normalization_by_workload_s"),
@@ -96,19 +116,22 @@ def verify_run(out, workers=1):
                            <= int(r["forwards"]) for r in monitor)
                 if experiment["sampling"] in ("decode", "cost"):
                     n = final.n_envs
-                    assert len(monitor) % n == 0
-                    for i in range(0, len(monitor), n):
-                        batch = monitor[i:i+n]
-                        if experiment["sampling"] == "decode":
-                            assert len({r["decode_len"] for r in batch}) == 1
-                        else:
-                            grid = workloads["train"]
-                            ids = decode_group_indices(grid, experiment["seed"], i//n, n, "cost")
-                            assert [r["workload"] for r in batch] == [workload_key(grid[j]) for j in ids]
-                        if not summary["smoke"]:
-                            assert len({r["workload"] for r in batch}) == n
+                    check_sampling(monitor, workloads["train"], experiment, n, summary["smoke"])
+                if experiment.get("mixed_refresh"):
+                    for row in monitor + list(restored["workloads"].values()):
+                        assert 0 <= int(row["mixed_decisions"]) <= int(row["prefill_decisions"])
+                        assert 0 <= int(row["max_mixed_reuse"]) <= MIXED_RULE["max_forwards"]
+                        if not int(row["composition_retries"]):
+                            assert int(row["mixed_decisions"]) <= int(row["mixed_forwards"]) <= (
+                                MIXED_RULE["max_forwards"] * int(row["mixed_decisions"]))
                 for row in restored["workloads"].values():
                     assert len(row["actions"]) == 9 * (row["prefill_decisions"] + row["decode_decisions"])
+                    if "scheduled_batches" in row:
+                        batches = row["scheduled_batches"]
+                        assert 9 * len(batches) == len(row["actions"])
+                        assert sum(p > 0 and d > 0 for p, d in batches) == row["mixed_decisions"]
+                        assert batches.count([128, 1]) == row["mixed_128_1_decisions"]
+                        assert len(row["batch_retries"]) == row["composition_retries"]
                 assert sum(int(r["batch"]) for r in monitor) == summary["complete_requests"]
             else:
                 lengths = experiment["episode_steps_by_workload"]

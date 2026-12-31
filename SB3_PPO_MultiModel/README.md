@@ -79,6 +79,32 @@ python -m dops_sb3.verify_run "$out/ppo"
 
 短测省略 `--workloads` 时，每个模型各用 BS 4、输入 128、输出 16，执行两个 rollout。每条短轨迹执行 16 次 forward，PPO 决策 16 次。验收检查参数更新、有限损失、日志和重载回放，结果写入 `verification.json`。
 
+### 1N4P 原生 KV 页表
+
+在独立运行目录编译一次，训练、评估和验收进程继承同一个绝对路径。仅 `system2_lut32` 的单段环境使用此开关，未设置时走 Python 实现。PP4 不读取该动态库。
+
+```bash
+kv_dir=$(mktemp -d runs/kv.XXXXXX)
+export DOPS_1N4P_KV_LIB="$PWD/$kv_dir/kv_cache_native.so"
+gcc -std=c11 -O3 -fPIC -shared dops_sb3/serving/kv_cache_native.c -o "$DOPS_1N4P_KV_LIB"
+python -m pytest -q tests/test_native_kv.py tests/test_serving.py
+```
+
+16 行一页，按两端有效行掩码和插入顺序回收冗余页。每次 forward 在独立快照中尝试，权重沿用原 LRU，跨端传输仍由 Timeline 计时。需要迁移独占 KV 时，从上一次提交的状态重放本次 forward，当前 episode 后续沿用 Python 路径。下一次 reset 重新启用原生页表。训练期间保留动态库，其他实验可用 `unset DOPS_1N4P_KV_LIB` 关闭。
+
+### 8N16P 原生流水线
+
+在训练源码目录编译并设置动态库路径，训练、验收和导出使用同一环境变量。博雅脚本在计算节点为每个 system2_scale 作业单独编译。
+
+```bash
+export DOPS_PP4_LIB="$PWD/pp4.so"
+gcc -std=c11 -O3 -ffp-contract=off -fPIC -shared dops_sb3/serving/pp4_kernel.c -o "$DOPS_PP4_LIB"
+```
+
+仅用于扩展版双侧热驻留、原生连续组批和逐层共享动作的 PPO。每段合并相同的 KV 页状态，批内复用算子查询，C 内核逐层推进 TP2/TP4 计算和通信时钟。调度、在途提交和完成、忙率、决策时点、奖励仍由原环境处理。取消设置 `DOPS_PP4_LIB` 即可使用 Python 参考实现。PD 和逐节点 Bifocal 沿用原执行路径。
+
+Slurm 断点继续使用 `resume_next` 指向的模型、优化器和采样状态。恢复时按已存动作重放未完成的 episode，每个环境的观测均需与保存值完全一致。
+
 ## 生成基线、训练和导出
 
 沿用上面的环境变量。下面是 System 2 的 C7 配置，每轮 128 个环境各采 18 次决策，共 2,304 步。切换到 System 1 时将 `hw` 设为 `system1_lut32` 并重新生成基线。
