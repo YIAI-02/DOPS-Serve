@@ -10,7 +10,6 @@ from ..execution import ROOT, QWEN3, SCALE_MODELS
 WAVES = {"qwen3-4b": (600, 1800, 3000), "qwen3-14b": (2000, 6000, 10000),
          "123b": (30000, 54000, 76000), "405b": (95000, 165000, 245000)}
 SEGMENTS = {
-    "azure": dict(train=(2, 4, 6, 8), heldout=(3, 7), external=(1, 5)),
     "burstgpt": dict(train=(2, 4, 6, 8), heldout=(1, 7), external=(3, 5)),
 }
 FAMILIES = ("switch", "long", "change", "burst")

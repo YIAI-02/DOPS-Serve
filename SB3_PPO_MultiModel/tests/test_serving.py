@@ -583,7 +583,7 @@ def test_mixed_grid_and_source_separation(grid):
     assert len(models) == 2
     for name in models:
         seen, ids = set(), {}
-        for part, count, synthetic in (("train", 256, 64), ("heldout", 20, 8)):
+        for part, count, synthetic in (("train", 232, 64), ("heldout", 14, 8)):
             tasks = [w for w in spec[part] if w["model_variant"] == name]
             assert len(tasks) == count
             ids[part] = set()
@@ -595,16 +595,17 @@ def test_mixed_grid_and_source_separation(grid):
                 assert key not in seen and key == tuple(sorted(key, key=lambda x:x[0]))
                 seen.add(key)
                 fields = w["trace_id"].split("_")
-                if fields[1] in ("azure", "burstgpt"):
+                if fields[1] == "burstgpt":
                     assert len(rows) == (64 if part == "train" else 128)
                     ids[part].update((fields[1], r["request_id"]) for r in rows)
                 else:
                     synthetic -= 1
             assert not synthetic
-        assert len(ids["train"]) == 1024 and len(ids["heldout"]) == 512
+        assert len(ids["train"]) == 512 and len(ids["heldout"]) == 256
         assert not ids["train"].intersection(ids["heldout"])
-    indices = [decode_group_indices(spec["train"], 0, step, 128, "cost") for step in range(4)]
-    assert sorted(np.concatenate(indices)) == list(range(512))
+    indices = [decode_group_indices(spec["train"], 0, step, 128, "cost") for step in range(6)]
+    assert all(len(set(batch)) == 128 for batch in indices)
+    assert set(np.concatenate(indices)) == set(range(464))
 
 
 def test_mixed_limit_tail_and_resume(ev):
@@ -690,5 +691,5 @@ def test_mixed_eval_logging(grid, tmp_path, monkeypatch):
     logger.close()
     with (tmp_path / "progress.csv").open() as f:
         logged = next(csv.DictReader(f))
-    assert len(results) == 512
+    assert len(results) == 464
     assert all(float(logged[f"eval/{key}/latency_s"]) == 1. for key in results)
